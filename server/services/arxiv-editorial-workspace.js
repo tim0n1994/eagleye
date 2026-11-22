@@ -256,16 +256,24 @@ async function readImage(user, date, id, slot, mode) {
   return body ? { body, ext: 'png' } : null;
 }
 
-async function image(user, date, id, slot, mode) {
+function checkPreviewRevision(draft, revision) {
+  if (revision !== undefined && String(draft.revision) !== revision) {
+    fail(409, '稿件版本已更新，请关闭后重新预览。');
+  }
+}
+
+async function image(user, date, id, slot, mode, revision) {
   const { base, draft } = await target(user, date, id);
+  checkPreviewRevision(draft, revision);
   imageSlot(base, slot);
   const asset = await readImage(user, date, id, slot, mode || draft.images[slot]);
   if (!asset) fail(404, '该位置没有配图。');
   return asset;
 }
 
-async function render(user, date, id, format, index) {
+async function render(user, date, id, format, index, revision) {
   const { draft } = await target(user, date, id);
+  checkPreviewRevision(draft, revision);
   const slots = format === 'card' ? ['card-' + index] : format === 'wechat' ? ['wechat']
     : ['x', 'wechat', ...draft.xiaohongshu.cards.map((_, i) => 'card-' + i)];
   for (const slot of slots) imageSlot(draft, slot);

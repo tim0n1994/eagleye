@@ -3,6 +3,7 @@ import { getLanguage } from '../i18n.js';
 import { router } from '../router.js';
 import { publishingRequest as request } from '../publishing-editor.js';
 import { publishingTabs } from './publishing-tabs.js';
+import { createArxivPreview } from './arxiv-preview.js';
 
 const words = (zh, en) => getLanguage() === 'zh' ? zh : en;
 const platforms = { x: 'X', wechat: '公众号', red: '小红书' };
@@ -43,12 +44,19 @@ export async function renderArxivEditorial() {
     <p class="pub-notice" data-arv-status aria-live="polite">正在读取期次…</p>
     <div class="pub-layout"><aside class="pub-sidebar" data-arv-candidates></aside><article class="pub-main pub-panel" data-arv-draft hidden></article></div>
     <dialog class="arv-dialog" data-arv-dialog><div class="arv-dialog-content"></div><form method="dialog"><button>关闭</button></form></dialog>
+    <dialog class="arv-dialog arv-release-preview" data-arv-preview aria-labelledby="arv-release-title">
+      <header class="arv-release-header">
+        <h3 id="arv-release-title">预览发布效果</h3><form method="dialog"><button autofocus>关闭</button></form>
+      </header>
+      <div data-preview-content></div>
+    </dialog>
   </section>`;
   const root = main.firstElementChild;
   const $ = selector => root.querySelector(selector);
   const dialog = $('[data-arv-dialog]');
   const controller = new AbortController();
   const { signal } = controller;
+  const openPreview = createArxivPreview($('[data-arv-preview]'), signal);
   let state;
   let platform = 'x';
   let showAll = false;
@@ -56,7 +64,6 @@ export async function renderArxivEditorial() {
   let busy = false;
   let timer;
   let polling;
-  let dialogUrl;
   let saving = Promise.resolve();
   let workspaceChanges = 0;
   let draftChanges = 0;
@@ -139,7 +146,7 @@ export async function renderArxivEditorial() {
       }).join('')}`;
     }
     if (platform === 'wechat') {
-      return `<div class="pub-section-title"><h3>公众号文章</h3><button type="button" data-arv-action="preview" data-format="wechat">预览排版</button></div>
+      return `<h3>公众号文章</h3>
         ${field('标题', 'wechat:title', draft.wechat.title, 100)}
         ${field('分享摘要', 'wechat:summary', draft.wechat.summary, 250)}
         ${asset('wechat')}${field('配图说明', 'caption', draft.caption, 250)}
@@ -151,8 +158,7 @@ export async function renderArxivEditorial() {
       ${field('笔记正文', 'red:caption', red.caption, 900, 6)}
       ${field('话题 · 逗号分隔', 'red:tags', red.tags.join('，'), 240)}
       ${red.cards.map((card, i) => `<section class="pub-card-editor">
-        <div class="pub-card-heading"><strong>图卡 ${i + 1} / ${red.cards.length}</strong>
-          <button type="button" data-arv-action="preview" data-format="card" data-index="${i}">预览当前图卡</button></div>
+        <div class="pub-card-heading"><strong>图卡 ${i + 1} / ${red.cards.length}</strong></div>
         ${field('图卡标题', 'card:' + i + ':title', card.title, 34)}
         ${field('图卡文字', 'card:' + i + ':body', card.body, 155, 3)}
         ${evidenceChips(card.evidence_ids)}${asset('card-' + i)}
@@ -176,7 +182,8 @@ export async function renderArxivEditorial() {
       return;
     }
     block.innerHTML = `<header class="pub-draft-heading"><div><span class="pub-kicker">待审稿 · 工程师读论文</span>
-      <h2>${h(draft.wechat.title || '未命名稿件')}</h2></div></header>
+      <h2>${h(draft.wechat.title || '未命名稿件')}</h2></div>
+      <button type="button" data-arv-action="preview">预览发布效果</button></header>
       <label class="pub-field"><span>稿件版本</span><select data-arv-version></select></label>
       <div class="arv-evidence-strip"><strong>原文证据</strong>${evidenceChips(draft.evidence.map(e => e.id))}</div>
       <nav class="arv-platforms" aria-label="发布平台">${Object.entries(platforms).map(([name, label]) =>
@@ -202,11 +209,6 @@ export async function renderArxivEditorial() {
   function showDialog(html) {
     dialog.querySelector('.arv-dialog-content').innerHTML = html;
     if (!dialog.open) dialog.showModal();
-  }
-
-  function clearDialogUrl() {
-    if (dialogUrl) URL.revokeObjectURL(dialogUrl);
-    dialogUrl = undefined;
   }
 
   function updateEditor(key, value) {
@@ -313,13 +315,25 @@ export async function renderArxivEditorial() {
     if (completed) status('新稿件已生成，可从「稿件版本」切换。');
   }
 
-  async function rendered(format, index) {
+  async function downloadPackage() {
     await save();
-    const params = { date: state.date, draft: state.draft.id, format };
-    if (index !== undefined) params.index = index;
+    const params = { date: state.date, draft: state.draft.id, format: 'zip' };
     const response = await fetch('/api/publishing' + query('/render', params), { signal, credentials: 'same-origin' });
-    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || '无法读取排版或发布包。');
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || '无法下载发布包。');
     return response.blob();
+  }
+
+  async function preparePreview() {
+    await save();
+    const { date, draft } = state;
+    const params = { date, draft: draft.id, revision: draft.revision };
+    const media = (path, options) => '/api/publishing' + query(path, { ...params, ...options });
+    return {
+      date, draft, paperUrl: arxivLink,
+      xCover: (draft.images.x || defaultImage('x')) === 'none' ? '' : media('/image', { slot: 'x', v: uploadedAt }),
+      cardUrl: index => media('/render', { format: 'card', index }),
+      wechatUrl: media('/render', { format: 'wechat' }),
+    };
   }
 
   async function run(operation) {
@@ -411,7 +425,7 @@ export async function renderArxivEditorial() {
   root.addEventListener('click', event => {
     const button = event.target.closest('[data-arv-action]');
     if (!button || !state) return;
-    const { arvAction: action, id, slot, mode, format, index } = button.dataset;
+    const { arvAction: action, id, slot, mode } = button.dataset;
     if (action === 'evidence') { openEvidence(id); return; }
     if (action === 'platform') {
       platform = id;
@@ -456,7 +470,7 @@ export async function renderArxivEditorial() {
       }
       if (action === 'download') {
         status('正在打包三个平台的文稿和配图…');
-        const blob = await rendered('zip');
+        const blob = await downloadPackage();
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url; link.download = 'Eagleye-arXiv-' + state.date + '.zip';
@@ -464,20 +478,10 @@ export async function renderArxivEditorial() {
         setTimeout(() => URL.revokeObjectURL(url), 20000);
         status('发布包已生成。');
       }
-      if (action === 'preview') {
-        status('正在排版预览…');
-        const blob = await rendered(format, index);
-        clearDialogUrl();
-        dialogUrl = URL.createObjectURL(blob);
-        showDialog(format === 'wechat'
-          ? `<h3>公众号排版预览</h3><iframe sandbox title="公众号排版预览" src="${a(dialogUrl)}"></iframe>`
-          : `<h3>小红书图卡 ${Number(index) + 1}</h3><img class="arv-card-preview" src="${a(dialogUrl)}" alt="当前图卡排版预览">`);
-        showStatus();
-      }
+      if (action === 'preview') await openPreview(platform, preparePreview);
     });
   }, { signal });
 
-  dialog.addEventListener('close', clearDialogUrl, { signal });
   window.addEventListener('beforeunload', event => {
     if (workspaceChanges || draftChanges) { event.preventDefault(); event.returnValue = ''; }
   }, { signal });
@@ -485,7 +489,6 @@ export async function renderArxivEditorial() {
     void save().catch(() => {});
     controller.abort();
     clearInterval(polling);
-    clearDialogUrl();
   });
 
   try {
