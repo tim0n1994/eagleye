@@ -77,10 +77,28 @@ function styleGuide(id, { userId, formats = ['wechat', 'xiaohongshu'], genre } =
     ...stages.flatMap(stage => rules.filter(rule => rule.stage === stage).map(rule =>
       `[${rule.status === 'confirmed' ? '作者确认' : '样本观察'}·${rule.stage}${rule.platform ? '·' + rule.platform : ''}] ${rule.when}时：${rule.action} 例外：${rule.exception}`)),
     ...examples.map(sample => `范例动作[${sample.stage.join('/')}·${sample.platform}]：${sample.pattern}`),
+    ...(profile.draft_checks || []),
     ...selectedFormats.map(format => platforms[format]),
     '最后核对：哪里是作者自己的判断，哪里是来源在说话？数字的比较对象、否定、因果、时间和不确定程度是否还在？结尾有没有替作者把话说过头？有清楚证据才能增强语气。',
   ];
   return { prompt: parts.filter(Boolean).join('\n'), trace };
+}
+
+function materialForPlanning(sources) {
+  const perSource = Math.max(900, Math.min(4200, Math.floor(18000 / sources.length)));
+  return sources.map(source => {
+    const sourceText = source.excerpt || source.content || source.original_summary || source.summary || '';
+    let evidence = sourceText;
+    if (sourceText.length > perSource) {
+      // Represent the body as well as the introduction. Each slice is still
+      // source text and the model receives the full bounded source at drafting.
+      const length = Math.floor((perSource - 14) / 3);
+      const middle = Math.floor((sourceText.length - length) / 2);
+      evidence = [sourceText.slice(0, length), sourceText.slice(middle, middle + length), sourceText.slice(-length)]
+        .join('\n\n[…]\n\n');
+    }
+    return { id: source.id, title: source.title_zh || source.title, note: source.note, evidence };
+  });
 }
 
 async function planStyleDraft(provider, guide, materials, { angle = '', signal, timeoutMs = 40000 } = {}) {
@@ -112,4 +130,4 @@ async function planStyleDraft(provider, guide, materials, { angle = '', signal, 
   }
 }
 
-module.exports = { DEFAULT_STYLE, DEFAULT_PAPER_STYLE, PRIVATE_STYLE_ID, PRIVATE_STYLES_KEY, listStyles, hasStyle, styleGuide, planStyleDraft };
+module.exports = { DEFAULT_STYLE, DEFAULT_PAPER_STYLE, PRIVATE_STYLE_ID, PRIVATE_STYLES_KEY, listStyles, hasStyle, styleGuide, materialForPlanning, planStyleDraft };
