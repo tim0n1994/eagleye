@@ -563,10 +563,19 @@ async function illustrateDraft(db, userId, draftId) {
   const draft = getDraft(userId, draftId);
   const card = draft.xiaohongshu.cards[0];
   // Reuse an existing image when resuming after a write or a manual edit.
-  const image = draft.images.find(item => item.id === draft.wechat.images[0]?.image_id)
+  let image = draft.images.find(item => item.id === draft.wechat.images[0]?.image_id)
     || draft.images.find(item => item.id === card.image_id)
-    || draft.images[0]
-    || await require('./publishing-image-generation').generateImage(userId, draftId, '', { automatic: true });
+    || draft.images[0];
+  if (!image) {
+    try {
+      image = await require('./publishing-image-generation').generateImage(userId, draftId, '', { automatic: true });
+    } catch (error) {
+      if (![429, 502, 503, 504].includes(error.statusCode)) throw error;
+      console.warn(`[Publishing] ${draftId} image service unavailable (${error.statusCode}); using an editorial cover`);
+      const buffer = await loadRenderer().renderEditorialCover(draft);
+      image = await require('./publishing-media').addImage(userId, draftId, { buffer, origin: 'layout' });
+    }
+  }
   if (!draft.wechat.images.length) draft.wechat.images = [{ image_id: image.id, caption: '', after_paragraph: 0 }];
   if (!card.image_id) Object.assign(card, { image_id: image.id, image_fit: 'contain' });
   db.prepare(`UPDATE publishing_drafts SET status = 'ready', generation_stage = '', status_message = '',

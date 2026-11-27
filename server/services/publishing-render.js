@@ -25,7 +25,7 @@ const IMAGE_MIME_EXTENSIONS = {
   'image/webp': '.webp',
   'image/gif': '.gif',
 };
-const IMAGE_ORIGINS = new Set(['upload', 'source', 'generated']);
+const IMAGE_ORIGINS = new Set(['upload', 'source', 'generated', 'layout']);
 const DATA_URI_PATTERN = /^data:image\/(?:jpe?g|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 const PLACEMENT_RANGE = { min: 0, max: 1000 };
 // Image-card picture frame: 896px wide, 340-720px tall between title and body.
@@ -127,6 +127,7 @@ function imageAlt(image) {
 }
 
 function imageCredit(image, sources) {
+  if (image.origin === 'layout') return { text: '自动排版封面', html: '自动排版封面', md: '自动排版封面' };
   if (image.origin === 'generated') return { text: 'AI 生成图', html: 'AI 生成图', md: 'AI 生成图' };
   if (image.origin === 'upload') return { text: '作者配图', html: '作者配图', md: '作者配图' };
   const source = sources.find(item => item.id === image.source_id && item.url);
@@ -459,6 +460,7 @@ function cardImage(draft, card, trusted, cardNumber) {
 }
 
 function imageFooterMark(image) {
+  if (image.origin === 'layout') return '自动排版封面';
   if (image.origin === 'generated') return 'AI 生成配图';
   if (image.origin === 'upload') return '作者配图';
   return '配图来自来源';
@@ -473,6 +475,23 @@ async function renderCard(draft, index) {
   } catch (error) {
     fail(`图卡渲染失败：${error?.message || '未知错误'}。如果图卡包含图片，请更换或压缩图片后重试。`);
   }
+}
+
+async function renderEditorialCover(draft) {
+  const font = fontConfiguration();
+  const theme = THEMES[draft.theme] || THEMES.paper;
+  const title = String(draft.wechat.title).replace(/\s+/gu, ' ').trim();
+  const size = wrap(title, 66, 840).length <= 4 ? 66 : 42;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="680" viewBox="0 0 1080 680">
+    <rect width="1080" height="680" fill="${theme.background}"/>
+    <path d="M100 80H980M100 560H980" stroke="${theme.rule}" stroke-width="2"/>
+    <path d="M100 80H201" stroke="${theme.accent}" stroke-width="6"/>
+    <g font-family="${escape(font.family)}">
+      ${svgLines(wrap(title, size, 840), 100, 206, size, size * 1.32, theme.foreground, 700)}
+      <text x="100" y="610" fill="${theme.muted}" font-size="25" letter-spacing="2">自动排版封面</text>
+    </g>
+  </svg>`;
+  return (await renderAsync(svg, { font: font.options, languages: ['zh-CN', 'en'], textRendering: 2 })).asPng();
 }
 
 function filename(draft) {
@@ -575,4 +594,4 @@ async function exportDraft(draft, format) {
   return { body: await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } }), contentType: 'application/zip', filename: `${base}-${label}.zip` };
 }
 
-module.exports = { renderWechat, renderCard, exportDraft };
+module.exports = { renderWechat, renderCard, renderEditorialCover, exportDraft };

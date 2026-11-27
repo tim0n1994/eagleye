@@ -71,6 +71,7 @@ function assetUrl(draft, image) {
 }
 
 function imageOrigin(origin) {
+  if (origin === 'layout') return words('自动排版', 'Typeset cover');
   return origin === 'upload' ? words('上传', 'Upload') : origin === 'source' ? words('来源', 'Source') : words('AI', 'AI');
 }
 

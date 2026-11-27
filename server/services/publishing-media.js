@@ -26,6 +26,7 @@ const MAX_ENCODED_BASE64_CHARS = 12 * 1024 * 1024;
 const MAX_OUTPUT_DIM = 1920;
 const MAX_INPUT_PIXELS = 25000000;
 const JPEG_QUALITY = 85;
+const EDITORIAL_COVER_FILENAME = 'Eagleye-主题封面.jpg';
 const MAX_REDIRECTS = 3;
 const CANDIDATE_BUDGET_MS = 20000;
 const CANDIDATE_SOURCES = 6;
@@ -109,7 +110,8 @@ function imageMetadata(row) {
     height: row.height,
     source_id: row.source_id,
     source_url: row.source_url,
-    origin: row.origin,
+    // The existing storage enum groups server-created images under generated.
+    origin: row.origin === 'generated' && row.filename === EDITORIAL_COVER_FILENAME ? 'layout' : row.origin,
     url: ['/api/publishing/drafts/', row.draft_id, '/images/', row.id].join('')
   };
 }
@@ -211,7 +213,7 @@ async function addImage(userId, draftId, input) {
   const request = input && typeof input === 'object' ? input : {};
   requireUser(userId);
   const origin = request.origin;
-  if (!['upload', 'source', 'generated'].includes(origin)) throw httpError(400, '配图来源无效。');
+  if (!['upload', 'source', 'generated', 'layout'].includes(origin)) throw httpError(400, '配图来源无效。');
   const sourceId = request.source_id || null;
   const sourceUrl = request.source_url || null;
   if (origin === 'source') {
@@ -235,7 +237,7 @@ async function addImage(userId, draftId, input) {
   const buffer = Buffer.isBuffer(request.buffer) ? request.buffer : Buffer.from(request.buffer || '');
   const processed = await processImage(buffer);
   const id = crypto.randomUUID();
-  const filename = cleanFilename(request.filename);
+  const filename = origin === 'layout' ? EDITORIAL_COVER_FILENAME : cleanFilename(request.filename);
   const createdAt = nowISO();
   db.transaction(() => {
     if (countImages(db, userId, draftId) >= MAX_IMAGES_PER_DRAFT) {
@@ -248,7 +250,7 @@ async function addImage(userId, draftId, input) {
       id, userId, draftId, filename,
       'image/jpeg',
       processed.width, processed.height,
-      sourceId, sourceUrl, origin, processed.data, createdAt
+      sourceId, sourceUrl, origin === 'layout' ? 'generated' : origin, processed.data, createdAt
     );
     db.prepare('UPDATE publishing_drafts SET updated_at = ? WHERE user_id = ? AND id = ?').run(createdAt, userId, draftId);
   })();
