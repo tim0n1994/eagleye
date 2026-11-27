@@ -134,7 +134,7 @@ function registerPublishingRoutes(routes) {
   });
 
   routes['/api/publishing/voice'] = route(['GET', 'PUT'], async (req, res) => {
-    if (req.method === 'GET') return sendJSON(res, 200, { voice: publishing.getVoiceState(req.user.id), style_presets: listStyles() });
+    if (req.method === 'GET') return sendJSON(res, 200, { voice: publishing.getVoiceState(req.user.id), style_presets: listStyles(req.user.id) });
     const body = await readJSON(req, 40000);
     return sendJSON(res, 200, { voice: publishing.saveVoice(req.user.id, body) });
   });

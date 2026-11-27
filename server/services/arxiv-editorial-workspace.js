@@ -7,6 +7,7 @@ const { composeEdition, validateEdition, writeDate, ARTICLE_CITATION_ERROR } = r
 const { diagram, publishingDraft, publicationZIP } = require('./arxiv-editorial-output');
 const { prepareImageUpload } = require('./publishing-media');
 const { renderCard, renderWechat } = require('./publishing-render');
+const { getVoiceState } = require('./publishing');
 
 const DATE = /^\d{4}-\d\d-\d\d$/;
 const SLOT = /^(?:x|wechat|card-[0-5])$/;
@@ -220,10 +221,11 @@ async function generate(user, date) {
   const id = randomUUID();
   void (async () => {
     try {
-      const draft = await composeEdition(chosen, { angle: state.angle, notes: state.notes, onStatus: rows => {
+      const draft = await composeEdition(chosen, { angle: state.angle, notes: state.notes, voice: getVoiceState(user), userId: user, onStatus: rows => {
         const { stage, issue } = rows[0] || {};
         if (issue) console.info('arXiv editorial repair:', date, stage, issue);
         job.phase = ({
+          planning: '正在确定选点和写作次序',
           article_repair: '正在核对公众号原文引用',
           repair: '正在校对三平台稿件',
         })[stage] || '正在撰写三平台稿件';

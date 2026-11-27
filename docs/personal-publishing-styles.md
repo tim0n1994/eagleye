@@ -36,4 +36,24 @@
 | [Write Like Me](https://github.com/marcusnelson/write-like-me-claude-skill)（MIT） | 对照其从多篇样本归纳证据、关注起笔和收尾的方法。Eagleye 仍使用现有 Node 流程。 |
 | [DSPy](https://github.com/stanfordnlp/dspy)（MIT） | 其 few-shot 方法适合已有「素材与批注 → 用户认可的稿子」样本后校准选例。当前选用可人工审阅的规则预设，避免引入额外的模型调用和评测依赖。 |
 
-预设文本在 `server/services/publishing-styles.js`。新选项通过既有 `publishing_voice` 保存，分享和导出使用草稿本身。
+## 风格档案与提炼
+
+两个内置档案分别维护样本范围、选材、起笔、展开、收尾和句段语气。观察规则都写明适用条件、例外和对应样本。公众号长文和 X 原帖的规律各自有来源。跨平台生成时，会明确把另外两端的写法当作体裁适配。
+
+生成时分别提供作者选材、批注等事实材料，以及风格规则和最多三个按平台、体裁、写作动作选择的范例。手动使用风格档案时，先基于素材选首段落点、铺陈次序、可舍弃的材料和未知，再据此写稿。提纲无法校验时，生成仍可使用同一档案直接起稿。范例提供结构观察，稿件里的事实和经历只来自这次的素材与作者。个人创作和手动 arXiv 生成共用「我的写作偏好」。定时 arXiv 使用工程师档案并单次起稿。新稿的私有 `style_trace` 记录档案版本、规则、范例和提纲。
+
+准备授权原稿或账户自己的导出，按平台和体裁整理成 UTF-8 JSON，省去转载、引文、商单尾注等容易混淆作者声音的内容。样本 `part` 可分标题 `title`、导语 `lead`、正文 `body`、引文 `quote`、图注 `caption`、封面 `cover`、图卡 `card`、话题 `tags` 和回复 `reply`。不同组件可以单独标注，同一篇、同一串帖和跨平台转载共用一个 `group`。
+
+- 根字段为 `id`（以 `custom-` 开头）、`label`、`scope`、`samples`，另可给 `confirmed_rules`。
+- 每条样本含 `id`、`group`、`split`（`fit` 或 `holdout`）、`kind`、`platform`（`wechat`、`x` 或 `xiaohongshu`）、`genre`、`part` 和 `text`。`kind` 可用 `author`、`same_facts_neutral`、`peer` 或 `revision`。至少有两个不同同源组的作者原稿参与提炼。留出组由工具隔离，内容不会进入模型。
+- 作者改稿用 `revision`，把改后放进 `text`，同时填写 `before`、`reason`、`confirmed: true` 及 `reason_kind`（`voice`、`fact`、`platform`、`format`、`length` 或 `topic`）。只有作者明确归因为口吻的改稿供提炼参考。作者要长期坚持的要求由本人填进 `confirmed_rules`，字段为 `stage`、`when`、`action`、`exception`，必要时限定 `platform`、`genre`。`stage` 可用 `selection`、`opening`、`development`、`closing` 或 `voice`。
+- 工具按模型给出的段落编号回取原文，并检查每条观察是否有两个不同作者原稿组支持。审阅输出后再安装。安装以账号隔离，随后通过已有风格下拉框选择。
+
+```sh
+node scripts/publishing-style.js extract --corpus /private/voice-corpus.json --out /private/voice-profile.json
+node scripts/publishing-style.js install --profile /private/voice-profile.json --db /private/eagleye.db --user '你的账号邮箱'
+```
+
+评价时把两种问题分开。只给乱序事实，先看作者会采用什么材料、舍弃什么、对什么仍存疑。有了同一份提纲，再比较起笔、转折、判断力度和收尾。两种都用独立留出的真人作品校准，匿名交换展示顺序，允许「都不像」。事实保真、是否像作者、是否好读分别记录。等作者给出真人改稿理由，再把确认的长期偏好写回档案。
+
+这版借鉴 Every 对 [留出文章校准](https://github.com/EveryInc/compound-writing/pull/6) 和 [真实改稿位置](https://github.com/EveryInc/compound-writing/pull/4) 的工作，以及 [中文 X 改稿记录](https://github.com/lln556/skills/pull/3) 区分事实、平台能力和写法的做法。少量按动作选例仍需要用目标账号评估，尤其要看换题后的选点和取舍。
