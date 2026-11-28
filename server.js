@@ -392,12 +392,7 @@ async function handleRequest(req, res) {
     if (pathname.startsWith('/api/')) {
 
       // ─── Auth gate: all /api/ routes require login except auth endpoints ───
-      const AUTH_WHITELIST = new Set([
-        '/api/billing/plans', '/api/billing/webhook',
-        '/api/auth/forgot-password', '/api/auth/reset-password',
-        '/api/auth/login', '/api/auth/register', '/api/auth/resend', '/api/auth/verify', '/api/auth/me', '/api/auth/logout',
-      ]);
-      if (!AUTH_WHITELIST.has(pathname)) {
+      if (!publicApi.has(pathname)) {
         const auth = require('./server/services/auth');
         // Try session cookie first, then API key (Authorization: Bearer eg_xxx)
         let user = auth.getSessionUser(req);
