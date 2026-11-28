@@ -262,3 +262,15 @@
   .arv-release-header, .arv-release-preview .arv-preview-tabs { padding-left: 12px; padding-right: 12px; }
   .arv-reading-stage { padding: 8px; }
 }
+
+.pub-social-dialog { width: min(740px, calc(100vw - 32px)); }
+.pub-social-dialog section + section { border-top: 1px solid var(--rule); margin-top: 18px; padding-top: 6px; }
+.pub-social-dialog form:not([method="dialog"]) { text-align: start; }
+.pub-social-dialog details { margin-block: 10px; }
+.pub-social-dialog details summary { cursor: pointer; }
+.pub-social-list { list-style: none; margin: 8px 0; padding: 0; }
+.pub-social-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 8px; }
+.pub-social-row small { color: var(--fg-dim); margin-inline-start: 8px; }
+.pub-social-job { border-top: 1px solid var(--rule); padding: 10px 0; overflow-wrap: anywhere; }
+.pub-social-targets { display: grid; gap: 6px; border: 1px solid var(--rule); margin: 12px 0; }
+.pub-social-callback { overflow-wrap: anywhere; }

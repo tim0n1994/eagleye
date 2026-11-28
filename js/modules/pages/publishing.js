@@ -2,6 +2,7 @@ import { escapeHtml as h, escapeAttr as a } from '../utils.js';
 import { getLanguage } from '../i18n.js';
 import { router } from '../router.js';
 import { publishingTabs } from './publishing-tabs.js';
+import { createSocialPublishing } from './social-publishing.js';
 import { publishing, publishingRequest as request } from '../publishing-editor.js';
 
 const words = (zh, en) => getLanguage() === 'zh' ? zh : en;
@@ -399,7 +400,7 @@ export async function renderPublishing() {
     target.innerHTML = `<div class="pub-draft-heading"><div><span class="pub-kicker">${words('你的草稿', 'Your draft')}</span><h2>${h(draft.wechat.title)}</h2></div><span data-pub-save-state role="status"></span></div>
       ${imageFailed ? statusPanel : ''}
       ${draft.warnings?.length ? `<details class="pub-warnings"><summary>${words('有几处需要你对照来源确认', 'A few source details need your review')} (${draft.warnings.length})</summary><ul>${draft.warnings.map(value => `<li>${h(value)}</li>`).join('')}</ul></details>` : ''}
-      <div class="pub-actions"><button type="button" data-action="save-draft">${words('保存修改', 'Save changes')}</button><button type="button" data-action="preview">${words('保存并预览', 'Save & preview')}</button><button type="button" class="pub-primary" data-export="publishing-zip" ${needsArticleImage || needsCardImage ? 'disabled' : ''}>${words('下载两平台图文包', 'Download both platform bundles')}</button><label class="pub-theme">${words('图卡配色', 'Card palette')} <select data-draft-theme>${[['paper', '纸色', 'Paper'], ['ink', '墨色', 'Ink'], ['mint', '薄荷', 'Mint']].map(([value, zh, en]) => `<option value="${value}" ${draft.theme === value ? 'selected' : ''}>${words(zh, en)}</option>`).join('')}</select></label></div>
+      <div class="pub-actions"><button type="button" data-action="save-draft">${words('保存修改', 'Save changes')}</button><button type="button" data-action="preview">${words('保存并预览', 'Save & preview')}</button><button type="button" data-action="social-publish">${words('发布当前稿件', 'Publish this draft')}</button><button type="button" class="pub-primary" data-export="publishing-zip" ${needsArticleImage || needsCardImage ? 'disabled' : ''}>${words('下载两平台图文包', 'Download both platform bundles')}</button><label class="pub-theme">${words('图卡配色', 'Card palette')} <select data-draft-theme>${[['paper', '纸色', 'Paper'], ['ink', '墨色', 'Ink'], ['mint', '薄荷', 'Mint']].map(([value, zh, en]) => `<option value="${value}" ${draft.theme === value ? 'selected' : ''}>${words(zh, en)}</option>`).join('')}</select></label></div>
       ${needsArticleImage || needsCardImage ? `<p class="pub-muted">${[
         needsArticleImage && words('请在配图区为公众号文章选一张图。', 'Select an image for the WeChat article in Images.'),
         needsCardImage && words('请为至少一张小红书图卡选图。', 'Select an image for at least one Xiaohongshu card.'),
@@ -770,6 +771,11 @@ export async function renderPublishing() {
       changed(); renderCurrent(); return;
     }
     if (action === 'generate') return generate();
+    if (action === 'social-publish') {
+      const draft = await saveDraft();
+      await openSocial({ draft, source: { kind: 'personal', id: draft.id, revision: draft.updated_at } });
+      return;
+    }
     if (action === 'open-style-preferences') {
       $('[data-style-preferences]').open = true;
       $('[data-style-preset]').focus();
@@ -819,6 +825,9 @@ export async function renderPublishing() {
       <label class="pub-field"><span>${words('行文风格', 'Narrative style')}</span><select data-style-preset aria-describedby="pub-style-description"></select></label>
       <div class="pub-muted"><span id="pub-style-description"></span> <a data-style-reference hidden target="_blank" rel="noopener noreferrer">${words('查看风格参考', 'View style reference')}</a></div>
       <p class="pub-muted">${words('样本可以是你写过的短评或文章。只借鉴表达习惯，不搬用其中的经历。', 'Use your own comments or articles. Samples guide expression, not new facts.')}</p><label class="pub-field"><span>${words('希望怎么写，避免怎么写', 'Preferences and things to avoid')}</span><textarea data-voice="guidance" rows="5" maxlength="12000"></textarea></label><label class="pub-field"><span>${words('我认可的文字样本', 'Writing I recognize as mine')}</span><textarea data-voice="samples" rows="9" maxlength="12000"></textarea></label><span class="pub-muted" data-pub-voice-state></span><button type="button" data-action="save-voice">${words('保存写作偏好', 'Save writing preferences')}</button></details><section class="pub-panel"><div class="pub-section-title"><h3>${words('我的草稿', 'My drafts')}</h3><button type="button" data-action="refresh-list">${words('刷新', 'Refresh')}</button></div><button type="button" data-action="new">${words('+ 新的组合', '+ New composition')}</button><div data-pub-drafts></div></section></fieldset></aside><div class="pub-main" data-pub-current></div></div></section>`;
+
+  const openSocial = createSocialPublishing(container.firstElementChild, controller.signal);
+  $('[data-social-manage]').addEventListener('click', () => void openSocial(), { signal: controller.signal });
 
   container.addEventListener('input', event => {
     const target = event.target;
@@ -943,6 +952,12 @@ export async function renderPublishing() {
     const id = new URLSearchParams(window.location.search).get('id') || session.activeId;
     pollTimer = setInterval(pollPending, 5000);
     if (id) await openDraft(id);
+    const locationUrl = new URL(location.href);
+    if (locationUrl.searchParams.get('social') === 'connected') {
+      locationUrl.searchParams.delete('social');
+      history.replaceState(history.state, '', locationUrl);
+      await openSocial();
+    }
     message(session.generationError || words('批注会自动保存。成稿修改后请保存，再预览或导出。', 'Notes save automatically. Save draft edits before previewing or exporting.'), !!session.generationError);
   } catch (error) { if (error.name !== 'AbortError') message(error.message, true); }
 }

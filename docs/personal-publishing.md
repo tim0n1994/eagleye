@@ -66,3 +66,21 @@
 2026-11-17（UTC），功能提交 `58a83ab` 合并到 `main` 并部署为独立的生产发布目录。已应用迁移 `058_publishing.sql` 和 `059_publishing_images.sql`，保留原有生产数据，并将体验版的个人创作批注、草稿、图片和工作区迁入对应账号。正式站 `/publishing` 已成为编辑入口；独立体验服务已停止，体验数据库保留。
 
 基础检查确认生产页面、配图读取、带图公众号 HTML 和小红书 PNG 包可用。文风、选图与版式仍由本人验收。回滚所需的上一发布目录、上线前数据库备份与部署记录保存在主机私有运维目录，不进入仓库。
+
+## 自助绑定与发布
+
+创作页的「发布与账号」按 Eagleye 登录身份管理。用户可自行填写各自的开发凭据，账号、凭据和回执按用户隔离。个人创作稿可提交公众号、小红书及编辑后的 X 单帖。每日 arXiv 精选沿用管理员入口，可提交已编辑的 X 串帖。
+
+- 公众号使用后台的 AppID 和 AppSecret。服务器出口 IP 需要加入该号的白名单。绑定时验证令牌，实际草稿和正式发布权限由微信按公众号授予。可以先选择「仅存公众号草稿箱」。正式提交发布后会查询平台结果并保存文章链接。第一张正文配图作为封面，图片通过微信素材接口上传。这条流程使用微信「发布草稿」能力，群发通知属于微信的另一项能力。
+- X 在开发者后台启用 OAuth 2.0，登记工作台显示的回调地址。填写 Client ID，机密客户端同时填写 Client Secret，然后以本人身份授权。申请的范围为 `tweet.read tweet.write users.read media.write offline.access`。管理员也可配置共用的 X 应用（EAGLEYE_PUBLISHING_X_CLIENT_ID 和可选的 EAGLEYE_PUBLISHING_X_CLIENT_SECRET），普通用户即可直接授权自己的 X 账号。开发者应用的额度、写入和媒体权限以 X 后台为准。
+- 小红书普通账号走图文交接。Eagleye 保存当次稿件并提供图文包与创作服务平台入口。本人发布后，可把真实笔记链接录入发布记录。公开 OAuth 接口当前提供 `basic_info`，没有开放普通账号的服务端发帖权限。拥有正式合作接口时，按该接口授权范围单独接入。
+
+在草稿上点「发布当前稿件」并勾选账号。任务保存提交时的稿件及图片，公众号和 X 可立即提交或设定时间。工作台支持查看回执、取消待处理任务，或对明确失败的任务重试。撤回公众号草稿、公众号文章或 X 帖子需要显式确认。遇到平台写入结果未知时，先在平台后台检查，再决定如何处理；系统会保留已有回执并停止自动补发。
+
+部署时先应用 `061_social_publishing.sql`，在服务器的私有配置中设置 `EAGLEYE_PUBLISHING_CREDENTIAL_KEY`（用 `openssl rand -base64 32` 生成，备份并长期保留）与 `EAGLEYE_PUBLISHING_PUBLIC_URL`（网站 HTTPS origin）。X 回调路径为 `/api/publishing/social/x/return`。用户凭据以所有者绑定的 AES-256-GCM 密文存储。
+
+官方参考
+
+- [微信草稿箱](https://developers.weixin.qq.com/doc/subscription/api/draftbox/draftmanage/api_draft_add.html) · [微信发布](https://developers.weixin.qq.com/doc/service/api/public/api_freepublish_submit.html)
+- [X OAuth 2.0](https://docs.x.com/fundamentals/authentication/oauth-2-0/user-access-token) · [X 发帖](https://docs.x.com/x-api/posts/create-post) · [X 媒体上传](https://docs.x.com/x-api/media/upload-media)
+- [小红书开放平台](https://openaccount.xiaohongshu.com/docs/quick-start) · [小红书分享开放平台](https://agora.xiaohongshu.com/)

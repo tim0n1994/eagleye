@@ -1,0 +1,348 @@
+const { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } = require('node:crypto');
+const { getDB } = require('../db/connection');
+const platform = require('./social-publishing-platforms');
+const { loadSnapshot, forPlatform } = require('./social-publishing-content');
+
+const { fail } = platform;
+const PLATFORMS = new Set(['wechat', 'x', 'xiaohongshu']);
+const updatingCredentials = new Map();
+const activeDeliveries = new Set();
+let worker;
+
+const now = () => new Date().toISOString();
+const after = ms => new Date(Date.now() + ms).toISOString();
+const digest = value => createHash('sha256').update(value).digest('hex');
+
+function db() {
+  const connection = getDB();
+  if (!connection) throw fail(503, '发布记录暂不可用。');
+  return connection;
+}
+
+function key() {
+  const value = process.env.EAGLEYE_PUBLISHING_CREDENTIAL_KEY?.trim() || '';
+  const decoded = Buffer.from(value, 'base64');
+  if (decoded.length !== 32 || decoded.toString('base64') !== value) throw fail(503, '管理员需先配置发布凭据加密密钥。');
+  return decoded;
+}
+
+function seal(value, owner, id) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key(), iv);
+  cipher.setAAD(Buffer.from(owner + ':' + id));
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64');
+}
+
+function unseal(value, owner, id) {
+  const buffer = Buffer.from(value, 'base64');
+  const secret = key();
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', secret, buffer.subarray(0, 12));
+    decipher.setAAD(Buffer.from(owner + ':' + id));
+    decipher.setAuthTag(buffer.subarray(12, 28));
+    return JSON.parse(Buffer.concat([decipher.update(buffer.subarray(28)), decipher.final()]));
+  } catch {
+    throw fail(409, '无法读取此账号的授权，请重新绑定。');
+  }
+}
+
+function callbackUrl() {
+  try {
+    const origin = new URL(process.env.EAGLEYE_PUBLISHING_PUBLIC_URL || '');
+    if ((origin.protocol !== 'https:' && !(origin.protocol === 'http:' && origin.hostname === 'localhost'))
+        || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return '';
+    return new URL('/api/publishing/social/x/return', origin).href;
+  } catch { return ''; }
+}
+
+function field(value, max, name, required = true) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if ((!text && required) || text.length > max) throw fail(400, '请检查' + name + '。');
+  return text;
+}
+
+function accountFor(owner, id) {
+  return db().prepare('SELECT * FROM publishing_accounts WHERE user_id = ? AND id = ?').get(owner, id);
+}
+
+function saveAccount(owner, kind, external, label, credentials) {
+  const existing = db().prepare('SELECT id FROM publishing_accounts WHERE user_id = ? AND platform = ? AND external_id = ?')
+    .get(owner, kind, external);
+  const id = existing?.id || randomUUID();
+  const sealed = credentials ? seal(credentials, owner, id) : '';
+  db().prepare(`INSERT INTO publishing_accounts (id,user_id,platform,external_id,label,credentials,updated_at)
+    VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id,platform,external_id) DO UPDATE SET
+    credentials=excluded.credentials, label=excluded.label, connected=1, updated_at=excluded.updated_at`)
+    .run(id, owner, kind, external, label, sealed, now());
+}
+
+async function connect(owner, body) {
+  if (body.platform === 'wechat') {
+    key();
+    const appId = field(body.app_id, 64, '公众号 AppID');
+    const appSecret = field(body.app_secret, 256, '公众号 AppSecret');
+    const label = field(body.label, 80, '账号名称');
+    const credentials = await platform.wechatToken({ appId, appSecret });
+    saveAccount(owner, 'wechat', appId, label, credentials);
+    return {};
+  }
+  if (body.platform === 'xiaohongshu') {
+    const label = field(body.label, 80, '小红书账号名称');
+    saveAccount(owner, 'xiaohongshu', label, label, null);
+    return {};
+  }
+  if (body.platform !== 'x') throw fail(400, '请选择发布平台。');
+  const callback = callbackUrl();
+  if (!callback) throw fail(503, '管理员需先配置 X 授权回调地址。');
+  const requested = field(body.client_id, 256, 'X Client ID', false);
+  const clientId = requested || field(process.env.EAGLEYE_PUBLISHING_X_CLIENT_ID, 256, 'X Client ID');
+  const clientSecret = field(requested ? body.client_secret : process.env.EAGLEYE_PUBLISHING_X_CLIENT_SECRET, 256, 'X Client Secret', false);
+  const { url, state, verifier } = platform.newXAuthorization(clientId, callback);
+  const hashed = digest(state);
+  const payload = seal({ clientId, clientSecret, verifier, callback }, owner, hashed);
+  db().prepare('DELETE FROM publishing_oauth_states WHERE user_id = ? OR expires_at < ?').run(owner, Date.now());
+  db().prepare('INSERT INTO publishing_oauth_states VALUES (?,?,?,?)').run(hashed, owner, payload, Date.now() + 10 * 60 * 1000);
+  return { authorization_url: url };
+}
+
+async function completeX(owner, query) {
+  const hashed = digest(field(query.state, 128, '授权会话'));
+  const row = db().prepare('DELETE FROM publishing_oauth_states WHERE user_id = ? AND state_hash = ? AND expires_at > ? RETURNING payload')
+    .get(owner, hashed, Date.now());
+  if (!row) throw fail(400, '授权会话不匹配或已过期，请重新发起连接。');
+  const code = field(query.code, 2048, 'X 授权码');
+  const { verifier, callback, clientId, clientSecret } = unseal(row.payload, owner, hashed);
+  const credentials = await platform.xToken({ clientId, clientSecret }, {
+    grant_type: 'authorization_code', code, redirect_uri: callback, code_verifier: verifier,
+  });
+  const identity = await platform.xIdentity(credentials.accessToken);
+  saveAccount(owner, 'x', identity.id, '@' + identity.username, credentials);
+}
+
+function publicDelivery(row) {
+  const { id, account_id, platform: kind, status, title, error, run_at, created_at, updated_at, account_label } = row;
+  return { id, account_id, platform: kind, status, title, error, run_at, created_at, updated_at, account_label, receipt: JSON.parse(row.receipt) };
+}
+
+function overview(owner) {
+  const accounts = db().prepare('SELECT id,platform,label,connected,updated_at FROM publishing_accounts WHERE user_id=? ORDER BY platform,label').all(owner);
+  const rows = db().prepare(`SELECT d.id,d.account_id,d.platform,d.status,d.title,d.receipt,d.error,d.run_at,d.created_at,d.updated_at,a.label account_label FROM publishing_deliveries d
+    JOIN publishing_accounts a ON a.id=d.account_id WHERE d.user_id=? ORDER BY d.created_at DESC LIMIT 80`).all(owner);
+  let canConnect = false;
+  try { key(); canConnect = true; } catch { /* exports and handoff remain usable */ }
+  return { accounts, deliveries: rows.map(publicDelivery), callback_url: callbackUrl(), can_connect: canConnect,
+    shared_x_app: Boolean(process.env.EAGLEYE_PUBLISHING_X_CLIENT_ID?.trim()) };
+}
+
+function disconnect(owner, id) {
+  const account = accountFor(owner, id);
+  if (!account) throw fail(404, '账号不存在。');
+  const current = db().prepare('SELECT 1 FROM publishing_deliveries WHERE account_id=? AND status=? LIMIT 1').get(id, 'sending');
+  if (current) throw fail(409, '该账号正在提交稿件，请等结果返回后再断开。');
+  db().prepare("UPDATE publishing_accounts SET connected=0,credentials='',updated_at=? WHERE user_id=? AND id=?").run(now(), owner, id);
+}
+
+function publishAt(value) {
+  if (!value) return now();
+  if (typeof value !== 'string' || !/T.*Z$/.test(value)) throw fail(400, '请选择有效的未来发布时间。');
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed) || parsed < Date.now() - 60000) {
+    throw fail(400, '请选择有效的未来发布时间。');
+  }
+  return new Date(parsed).toISOString();
+}
+
+async function enqueue(owner, role, body) {
+  if (!Array.isArray(body.targets) || !body.targets.length || body.targets.length > 9) throw fail(400, '请选择一至九个发布账号。');
+  const source = body.source;
+  const draft = await loadSnapshot(owner, role, source);
+  const scheduled = publishAt(body.run_at);
+  const prepared = [];
+  for (const target of body.targets) {
+    if (!target || typeof target.account_id !== 'string' || prepared.some(item => item.account.id === target.account_id)) throw fail(400, '发布账号无效或重复。');
+    const account = accountFor(owner, target.account_id);
+    if (!account?.connected || !PLATFORMS.has(account.platform)) throw fail(422, '请先绑定可用的发布账号。');
+    if (account.platform !== 'xiaohongshu') key();
+    const content = await forPlatform(draft, account.platform, target);
+    const payload = JSON.stringify(content);
+    const uniqueContent = account.platform === 'wechat' ? { ...content, draftOnly: undefined } : content.hash || payload;
+    const fingerprint = digest(JSON.stringify([source.kind, source.date || '', source.id, uniqueContent]));
+    prepared.push({ account, content, payload, fingerprint });
+  }
+  const connection = db();
+  let reused = 0;
+  connection.transaction(() => {
+    for (const { account, content, payload, fingerprint } of prepared) {
+      if (!accountFor(owner, account.id)?.connected) throw fail(409, '一个发布账号已经断开，请重新选择。');
+      const inserted = connection.prepare(`INSERT INTO publishing_deliveries
+        (id,user_id,account_id,platform,status,title,source,fingerprint,content,run_at,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,account_id,fingerprint) DO NOTHING`)
+        .run(randomUUID(), owner, account.id, account.platform, account.platform === 'xiaohongshu' ? 'handoff' : 'queued',
+          content.title, JSON.stringify({ kind: source.kind, id: source.id, date: source.date }), fingerprint, payload, scheduled, now(), now());
+      if (!inserted.changes) reused++;
+    }
+  })();
+  return { ...overview(owner), reused };
+}
+
+function delivery(owner, id) {
+  const row = db().prepare('SELECT * FROM publishing_deliveries WHERE user_id=? AND id=?').get(owner, id);
+  if (!row) throw fail(404, '发布记录不存在。');
+  return row;
+}
+
+function setStatus(row, status, receipt, error = '', runAt = row.run_at, expected = 'sending') {
+  const changed = db().prepare('UPDATE publishing_deliveries SET status=?,receipt=?,error=?,run_at=?,updated_at=? WHERE id=? AND user_id=? AND status=?')
+    .run(status, JSON.stringify(receipt), error, runAt, now(), row.id, row.user_id, expected);
+  if (!changed.changes) throw fail(409, '发布状态已经变化，请刷新记录。');
+}
+
+function redUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+        ((['www.xiaohongshu.com', 'xiaohongshu.com'].includes(url.hostname) && /^\/(explore|discovery\/item)\/[a-f0-9]{24}\/?$/i.test(url.pathname))
+          || (url.hostname === 'xhslink.com' && /^\/(?:[ao]\/)?[a-z0-9]+\/?$/i.test(url.pathname)))) return url.href;
+  } catch { /* invalid URL */ }
+  throw fail(400, '请粘贴小红书笔记分享链接。');
+}
+
+function action(owner, id, body) {
+  const row = delivery(owner, id);
+  const receipt = JSON.parse(row.receipt);
+  const update = (status, error, runAt) => setStatus(row, status, receipt, error, runAt, row.status);
+  if (body.action === 'record' && row.platform === 'xiaohongshu' && ['handoff', 'published'].includes(row.status)) {
+    receipt.url = redUrl(body.url);
+    receipt.confirmedByUser = true;
+    update('published');
+  } else if (body.action === 'cancel' && ['queued', 'handoff'].includes(row.status)) {
+    update('cancelled');
+  } else if (body.action === 'retry' && ['failed', 'cancelled'].includes(row.status) && row.platform !== 'xiaohongshu') {
+    if (!accountFor(owner, row.account_id)?.connected) throw fail(422, '请先重新连接该发布账号。');
+    update('queued', '', now());
+  } else if (body.action === 'refresh' && ['submitted', 'uncertain'].includes(row.status) && receipt.publishId) {
+    update('submitted', row.error, now());
+  } else if (body.action === 'publish-draft' && row.platform === 'wechat' && row.status === 'draft' && receipt.draftId) {
+    if (!accountFor(owner, row.account_id)?.connected) throw fail(422, '请先重新连接该发布账号。');
+    const content = JSON.stringify({ ...JSON.parse(row.content), draftOnly: false });
+    const changed = db().prepare(`UPDATE publishing_deliveries SET status='queued',content=?,run_at=?,updated_at=?,error=''
+      WHERE id=? AND user_id=? AND status='draft'`).run(content, now(), now(), row.id, owner);
+    if (!changed.changes) throw fail(409, '发布状态已经变化，请刷新记录。');
+  } else if (body.action === 'withdraw' && row.platform !== 'xiaohongshu' &&
+     (row.status === 'published' || row.status === 'draft' || (row.status === 'failed' && receipt.posts?.length))) {
+    if (!accountFor(owner, row.account_id)?.connected) throw fail(422, '请先重新连接该发布账号。');
+    update('withdraw_queued', '', now());
+  } else {
+    throw fail(409, '该操作不适用于当前发布状态。');
+  }
+  return overview(owner);
+}
+
+function handoff(owner, id) {
+  const row = delivery(owner, id);
+  if (row.platform !== 'xiaohongshu' || !['handoff', 'published'].includes(row.status)) throw fail(409, '该图文包当前不可用。');
+  return Buffer.from(JSON.parse(row.content).bundle, 'base64');
+}
+
+async function accessToken(row) {
+  if (db().prepare('SELECT status FROM users WHERE id=?').get(row.user_id)?.status !== 'active') {
+    throw fail(403, 'Eagleye 账号当前不可用，未提交发布。');
+  }
+  const account = accountFor(row.user_id, row.account_id);
+  if (!account?.connected) throw fail(422, '发布账号已断开，请重新连接后重试。');
+  const existing = updatingCredentials.get(account.id);
+  if (existing) return existing;
+  const credentials = unseal(account.credentials, account.user_id, account.id);
+  if (credentials.expires > Date.now() + 60000) return credentials.accessToken;
+  const update = (async () => {
+    const next = account.platform === 'x' ? await platform.xToken(credentials, {
+      grant_type: 'refresh_token', refresh_token: credentials.refreshToken,
+    }) : await platform.wechatToken(credentials);
+    const saved = db().prepare('UPDATE publishing_accounts SET credentials=?,updated_at=? WHERE id=? AND connected=1 AND credentials=?')
+      .run(seal(next, account.user_id, account.id), now(), account.id, account.credentials);
+    if (!saved.changes) throw fail(409, '发布授权在操作期间发生变化，请重试。');
+    return next.accessToken;
+  })();
+  updatingCredentials.set(account.id, update);
+  try { return await update; } finally { updatingCredentials.delete(account.id); }
+}
+
+async function withdraw(row, token, receipt, checkpoint) {
+  if (row.platform === 'x') {
+    const withdrawn = receipt.withdrawnPosts || (receipt.withdrawnPosts = []);
+    for (const id of [...receipt.posts].reverse()) {
+      if (withdrawn.includes(id)) continue;
+      try {
+        const result = await platform.xRequest(token, '/2/tweets/' + encodeURIComponent(id), 'DELETE');
+        if (!result.data?.deleted) throw fail(502, 'X 未返回撤回确认。', { ambiguous: true });
+      } catch (error) { if (error.platformStatus !== 404) throw error; }
+      withdrawn.push(id);
+      checkpoint();
+    }
+  } else if (receipt.articleId) {
+    await platform.wechatRequest(token, '/cgi-bin/freepublish/delete', { article_id: receipt.articleId, index: 1 }, true);
+  } else {
+    await platform.wechatRequest(token, '/cgi-bin/draft/delete', { media_id: receipt.draftId }, true);
+  }
+  return 'withdrawn';
+}
+
+async function processDelivery(row) {
+  const receipt = JSON.parse(row.receipt);
+  const checking = row.status === 'submitted';
+  const withdrawing = row.status === 'withdraw_queued';
+  const checkpoint = () => setStatus(row, 'sending', receipt);
+  try {
+    const token = await accessToken(row);
+    const content = JSON.parse(row.content);
+    const status = withdrawing ? await withdraw(row, token, receipt, checkpoint)
+      : checking ? await platform.wechatStatus(token, receipt)
+        : await (row.platform === 'x' ? platform.sendX : platform.sendWechat)(token, content, receipt, checkpoint);
+    setStatus(row, status, receipt, status === 'rejected' ? '微信未通过处理，请查看公众平台。' : '', status === 'submitted' ? after(45000) : row.run_at);
+  } catch (error) {
+    const message = error.statusCode ? error.message : '发布处理失败，请查看平台后台。';
+    if (checking) setStatus(row, 'submitted', receipt, message, after(5 * 60000));
+    else if (withdrawing && !error.ambiguous) setStatus(row, receipt.posts?.length || receipt.articleId ? 'published' : 'draft', receipt, message);
+    else setStatus(row, error.ambiguous ? 'uncertain' : 'failed', receipt, message);
+    console.warn('[Social publishing]', row.id, row.platform, Number(error.statusCode) || 'internal', error.ambiguous ? 'uncertain' : 'failed');
+  }
+}
+
+function tick() {
+  try {
+    const connection = db();
+    const stale = connection.prepare("SELECT * FROM publishing_deliveries WHERE status='sending' AND updated_at < ? LIMIT 10").all(after(-20 * 60000));
+    for (const row of stale) {
+      if (!activeDeliveries.has(row.id)) setStatus(row, 'uncertain', JSON.parse(row.receipt), '中断前的发布结果待核对，请先查看平台后台。');
+    }
+    if (activeDeliveries.size) return;
+    const row = connection.prepare(`SELECT * FROM publishing_deliveries d
+      WHERE d.status IN ('queued','submitted','withdraw_queued') AND d.run_at <= ? AND NOT EXISTS
+      (SELECT 1 FROM publishing_deliveries busy WHERE busy.account_id=d.account_id AND busy.status='sending')
+      ORDER BY d.run_at LIMIT 1`).get(now());
+    if (!row) return;
+    const claimed = connection.prepare(`UPDATE publishing_deliveries SET status='sending',updated_at=? WHERE id=? AND status=? AND run_at=?
+      AND NOT EXISTS (SELECT 1 FROM publishing_deliveries busy WHERE busy.account_id=publishing_deliveries.account_id AND busy.status='sending')`)
+      .run(now(), row.id, row.status, row.run_at);
+    if (!claimed.changes) return;
+    activeDeliveries.add(row.id);
+    processDelivery(row).catch(() => console.warn('[Social publishing] persisted job interrupted', row.id))
+      .finally(() => activeDeliveries.delete(row.id));
+  } catch (error) {
+    console.warn('[Social publishing] queue unavailable', error.code || '');
+  }
+}
+
+function start() {
+  if (worker || ['1','true'].includes(process.env.EAGLEYE_PUBLISHING_PREVIEW)) return;
+  worker = setInterval(tick, 5000);
+  worker.unref();
+}
+
+function stop() {
+  clearInterval(worker);
+  worker = null;
+}
+
+module.exports = { overview, connect, completeX, disconnect, enqueue, action, handoff, start, stop };

@@ -10,6 +10,7 @@ const { sendJSON, sendError } = require('./_shared');
 const publishing = require('../services/publishing');
 const publishingMedia = require('../services/publishing-media');
 const { listStyles } = require('../services/publishing-styles');
+const { randomBytes } = require('node:crypto');
 
 function methodNotAllowed(res, allowed) {
   res.setHeader('Allow', allowed.join(', '));
@@ -72,6 +73,66 @@ function imageGenerationHelper() {
   return require('../services/publishing-image-generation');
 }
 
+function registerSocialRoutes(routes) {
+  const social = require('../services/social-publishing');
+  const socialRoute = (methods, handler) => route(methods, async (req, res, parsed) => {
+    if (['true','1'].includes(process.env.EAGLEYE_PUBLISHING_PREVIEW)) return sendError(res, 409, '请在正式站点连接发布账号。');
+    if (req.method === 'POST' && req.authViaApiKey) return sendError(res, 403, '请登录 Eagleye 网页后管理发布账号或提交稿件。');
+    if (req.method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+      return sendError(res, 415, '请求须使用 JSON。');
+    }
+    return handler(req, res, parsed);
+  });
+  const payload = async (req, limit) => {
+    const data = await readJSON(req, limit);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw httpError(400, '请求必须是一个 JSON 对象。');
+    return data;
+  };
+  routes['/api/publishing/social'] = socialRoute(['GET'], async (req, res) => sendJSON(res, 200, social.overview(req.user.id)));
+  routes['/api/publishing/social/accounts'] = socialRoute(['POST'], async (req, res) => {
+    const body = await payload(req, 5000);
+    if (body.disconnect_id) {
+      social.disconnect(req.user.id, body.disconnect_id);
+      return sendJSON(res, 200, social.overview(req.user.id));
+    }
+    return sendJSON(res, 200, { ...await social.connect(req.user.id, body), ...social.overview(req.user.id) });
+  });
+  // A top-level return from X has no SameSite=Strict session cookie. The
+  // same-origin POST below carries that cookie and checks the original owner.
+  routes['/api/publishing/social/x/return'] = async (req, res) => {
+    if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
+    const nonce = randomBytes(18).toString('base64');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'` });
+    res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>连接 X · Eagleye</title>
+      <p id="status" role="status">正在保存 X 授权…</p><a href="/publishing">返回创作工作台</a>
+      <script nonce="${nonce}">(async () => {
+        const params = new URLSearchParams(location.search);
+        history.replaceState(null, '', location.pathname);
+        const response = await fetch('/api/publishing/social/x/callback', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: params.get('state'), code: params.get('code') }) });
+        if (response.ok) return location.replace('/publishing?social=connected');
+        const result = await response.json();
+        throw new Error(response.status === 401 ? '请登录原来的 Eagleye 账号，再发起授权。' : result.error || 'X 授权失败。');
+      })().catch(error => { document.getElementById('status').textContent = error.message; });</script></html>`);
+  };
+  routes['/api/publishing/social/x/callback'] = socialRoute(['POST'], async (req, res) => {
+    await social.completeX(req.user.id, await payload(req, 5000));
+    sendJSON(res, 200, { connected: true });
+  });
+  routes['/api/publishing/social/deliveries'] = socialRoute(['POST'], async (req, res) =>
+    sendJSON(res, 202, await social.enqueue(req.user.id, req.user.role, await payload(req, 24000))));
+  routes['/api/publishing/social/action'] = socialRoute(['POST'], async (req, res) => {
+    const body = await payload(req, 5000);
+    return sendJSON(res, 200, social.action(req.user.id, body.id, body));
+  });
+  routes['/api/publishing/social/handoff'] = socialRoute(['GET'], async (req, res, { query }) => {
+    const file = social.handoff(req.user.id, query.id);
+    res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="Eagleye-Xiaohongshu.zip"', 'X-Content-Type-Options': 'nosniff' });
+    res.end(file);
+  });
+}
+
 function startIllustratedDraft(req, res, draft) {
   // Completion and recoverable errors are recorded on the draft for polling.
   publishing.generateDraft(req.user.id, draft.id, { illustrated: true }).catch(() => {});
@@ -116,6 +177,7 @@ function registerArxivEditorialRoutes(routes) {
 
 function registerPublishingRoutes(routes) {
   registerArxivEditorialRoutes(routes);
+  registerSocialRoutes(routes);
   routes['/api/publishing/workspace'] = route(['GET', 'PUT'], async (req, res) => {
     if (req.method === 'GET') return sendJSON(res, 200, publishing.workspaceResponse(req.user.id));
     const body = await readJSON(req, 65536);

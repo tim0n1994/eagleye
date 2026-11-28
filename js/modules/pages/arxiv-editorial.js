@@ -4,6 +4,7 @@ import { router } from '../router.js';
 import { publishingRequest as request } from '../publishing-editor.js';
 import { publishingTabs } from './publishing-tabs.js';
 import { createArxivPreview } from './arxiv-preview.js';
+import { createSocialPublishing } from './social-publishing.js';
 
 const words = (zh, en) => getLanguage() === 'zh' ? zh : en;
 const platforms = { x: 'X', wechat: '公众号', red: '小红书' };
@@ -57,6 +58,8 @@ export async function renderArxivEditorial() {
   const controller = new AbortController();
   const { signal } = controller;
   const openPreview = createArxivPreview($('[data-arv-preview]'), signal);
+  const openSocial = createSocialPublishing(root, signal);
+  $('[data-social-manage]').addEventListener('click', () => void openSocial(), { signal });
   let state;
   let platform = 'x';
   let showAll = false;
@@ -82,6 +85,7 @@ export async function renderArxivEditorial() {
       <select data-arv-date>${[...new Set([active, ...state.dates])].sort().reverse().map(date =>
         `<option ${date === active ? 'selected' : ''} value="${a(date)}">${h(date)}${date === state.today ? ' · 今天' : ''}</option>`).join('')}</select></label>
       <button type="button" data-arv-action="save" ${busy ? 'disabled' : ''}>保存</button>
+      <button type="button" data-arv-action="social-publish" ${!state.draft || busy ? 'disabled' : ''}>发布当前稿件</button>
       <button type="button" class="pub-primary" data-arv-action="download" ${!state.draft || busy ? 'disabled' : ''}>下载三平台稿件</button>`;
   }
 
@@ -479,6 +483,11 @@ export async function renderArxivEditorial() {
         status('发布包已生成。');
       }
       if (action === 'preview') await openPreview(platform, preparePreview);
+      if (action === 'social-publish') {
+        await save();
+        const { date, draft } = state;
+        await openSocial({ draft, source: { kind: 'arxiv', id: draft.id, date, revision: String(draft.revision) } });
+      }
     });
   }, { signal });
 

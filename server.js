@@ -345,7 +345,7 @@ async function handleRequest(req, res) {
     const routeMap = {};
     registerRoutes(routeMap);
 
-    const publicApi = new Set(['/api/auth/forgot-password','/api/auth/reset-password','/api/auth/login','/api/auth/register','/api/auth/resend','/api/auth/verify','/api/auth/me','/api/auth/logout','/api/billing/plans','/api/billing/webhook']);
+    const publicApi = new Set(['/api/auth/forgot-password','/api/auth/reset-password','/api/auth/login','/api/auth/register','/api/auth/resend','/api/auth/verify','/api/auth/me','/api/auth/logout','/api/billing/plans','/api/billing/webhook','/api/publishing/social/x/return']);
     const isFeed = /\/feed\.xml$/.test(pathname) || /^\/feed\//.test(pathname) || ['/feed.xml','/rss.xml','/feed.json','/opml.xml','/rss-proxy','/email/digest'].includes(pathname);
     if ((pathname.startsWith('/api/') && !publicApi.has(pathname)) || isFeed) {
       const auth = require('./server/services/auth');
@@ -359,6 +359,7 @@ async function handleRequest(req, res) {
       }
       if (!user) return sendError(res,401,'Authentication required');
       req.user=user;
+      req.authViaApiKey=apiKey;
       if (!pathname.startsWith('/api/billing/')) {
         const denial=billing.gate(user,pathname,apiKey || isFeed);
         if (denial) return sendJSON(res,402,denial);
@@ -725,6 +726,7 @@ server.listen(PORT, process.env.EAGLEYE_HOST || undefined, async () => {
 
   require('./server/services/intelligence').start();
   require('./server/services/radar').startRadar();
+  require('./server/services/social-publishing').start();
 
   // Optional: initial sync (disabled by default — user starts manually or via API)
   console.log('  System ready. Start sync via /api/sync');
@@ -749,6 +751,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   require('./server/services/scheduler').stop();
+  require('./server/services/social-publishing').stop();
   require('./server/services/kg-worker').stopKGWorkers();
   require('./server/services/radar').stopRadar();
   let finished = false;

@@ -273,6 +273,15 @@ async function image(user, date, id, slot, mode, revision) {
   return asset;
 }
 
+async function publishingSnapshot(user, date, id, revision) {
+  const { draft } = await target(user, date, id);
+  checkPreviewRevision(draft, String(revision));
+  const slots = ['x', 'wechat', ...draft.xiaohongshu.cards.map((_, i) => 'card-' + i)];
+  const assets = Object.fromEntries(await Promise.all(slots.map(async slot => [slot, await readImage(user, date, id, slot, draft.images[slot])])));
+  const edition = validateEdition(draft, draft.papers, draft.evidence);
+  return publishingDraft({ ...edition, papers: draft.papers }, assets, draft.caption);
+}
+
 async function render(user, date, id, format, index, revision) {
   const { draft } = await target(user, date, id);
   checkPreviewRevision(draft, revision);
@@ -292,4 +301,4 @@ async function render(user, date, id, format, index, revision) {
     type: 'application/zip', filename: 'Eagleye-arXiv-' + date + '.zip' };
 }
 
-module.exports = { readEdition, saveWorkspace, saveDraft, generate, dateValue, image, upload, render };
+module.exports = { readEdition, saveWorkspace, saveDraft, generate, dateValue, image, upload, render, publishingSnapshot };
