@@ -18,10 +18,9 @@ function boundText(value, max, field, required = true) {
   return text;
 }
 
-async function loadSnapshot(userId, role, source) {
+async function loadSnapshot(userId, source) {
   if (!source || typeof source.id !== 'string' || typeof source.revision !== 'string') throw fail(400, '请先保存要发布的稿件。');
   if (source.kind === 'arxiv') {
-    if (role !== 'admin') throw fail(403, '本账号没有 arXiv 工作台权限。');
     const service = require('./arxiv-editorial-workspace');
     try { return await service.publishingSnapshot(userId, service.dateValue(source.date), source.id, source.revision); }
     catch (error) { if (error.statusCode) throw error; throw fail(422, '请先修正 arXiv 稿件中的原文引用。'); }
@@ -53,7 +52,7 @@ async function forPlatform(draft, platform, target) {
     const { renderWechat } = require('./publishing-render');
     const mode = target.mode ?? 'draft';
     if (!['draft','publish'].includes(mode)) throw fail(400, '请选择公众号草稿或正式发布。');
-    const title = boundText(target.title ?? draft.wechat.title, 32, '公众号标题');
+    const title = boundText(target.title ?? clip(draft.wechat.title, 32), 32, '公众号标题');
     const summary = boundText(target.summary ?? clip(draft.wechat.summary, 120), 120, '公众号摘要', false);
     const author = boundText(target.author, 16, '署名', false);
     const ids = [...new Set(draft.wechat.images?.map(placement => placement.image_id))];
@@ -69,13 +68,15 @@ async function forPlatform(draft, platform, target) {
     return { title, summary, author, html, images, draftOnly: mode === 'draft' };
   }
   if (platform === 'x') {
-    const posts = Array.isArray(draft.x) ? draft.x.map(post => post.ready_text) : [target.text];
+    const posts = Array.isArray(draft.x) ? draft.x.map(post => post.ready_text)
+      : [target.text ?? clip(draft.wechat.summary || draft.wechat.title, 125)];
     if (!posts.length || posts.length > 16 || posts.some(text => typeof text !== 'string' || !text.trim() || !parseTweet(text.trim()).valid)) {
       throw fail(422, 'X 正文为空或超过平台长度。请在草稿中修改串帖，或在发布面板编辑单帖。');
     }
     const ids = draft.wechat.images || [];
     const imageId = Array.isArray(draft.x) ? (draft.assets?.x && 'x') : ids[0]?.image_id;
     const image = imageId ? findImage(draft, imageId) : null;
+    if (target.require_image && !image) throw fail(422, 'X 配图尚未生成，请补图后再提交。');
     if (image && Buffer.byteLength(image.data, 'base64') > 5 * 1024 * 1024) throw fail(422, 'X 配图超过 5 MB，请替换。');
     return { title: clip(posts[0], 120), posts: posts.map(text => text.trim()), image, aiImage: image?.origin === 'generated' };
   }

@@ -667,6 +667,12 @@ function retryDraft(userId, draftId) {
   return getDraft(userId, draftId);
 }
 
+function recordReleaseMessage(userId, draftId, message) {
+  const { db } = getDraftRow(userId, draftId);
+  db.prepare("UPDATE publishing_drafts SET status_message=? WHERE user_id=? AND id=? AND status='ready'")
+    .run(message, userId, draftId);
+}
+
 function textArray(value, label, maxItems, maxChars) {
   if (!Array.isArray(value)) throw httpError(400, label + ' must be an array');
   if (value.length > maxItems) throw httpError(400, label + ' must contain at most ' + maxItems + ' items');
@@ -852,6 +858,7 @@ function workspaceResponse(userId) {
 }
 
 module.exports = {
+  recordReleaseMessage,
   getWorkspaceState,
   getVoiceState,
   saveWorkspace,

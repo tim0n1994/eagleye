@@ -111,6 +111,7 @@ async function readEdition(user, requested) {
     notes: state.notes, angle: state.angle, revision: state.revision, active,
     draft: displayDraft(state, baseFor(state, background, active), active),
     job: job?.date === date ? job.phase : '', busy: Boolean(job),
+    release_message: state.releaseMessage || '',
     error: (state.generating && job?.date !== date) ? '上次生成已中断，现有选材和各版草稿已保留。' : state.error,
   };
 }
@@ -208,7 +209,7 @@ async function upload(user, date, id, slot, body) {
   return { ok: true };
 }
 
-async function generate(user, date) {
+async function generate(user, date, finish) {
   const { candidates, background } = await inputs(date);
   if (jobs.has(user)) fail(409, '已有一期在生成，请等待完成。');
   const state = workspace(user, date);
@@ -216,7 +217,7 @@ async function generate(user, date) {
   const chosen = selection.map(id => candidates.find(candidate => candidate.arxiv_id === id));
   if (!chosen.length || chosen.some(candidate => !candidate)) fail(400, '请先为本期选择一至三篇论文。');
   const job = { date, phase: '正在读取论文原文' };
-  store(user, date, { ...state, error: '', generating: true });
+  store(user, date, { ...state, error: '', releaseMessage: '', generating: true });
   jobs.set(user, job);
   const id = randomUUID();
   void (async () => {
@@ -235,7 +236,12 @@ async function generate(user, date) {
       await atomic(path.join(workspaceDir(user, date, id), 'cover.png'), await diagram(draft.cover, date));
       const current = workspace(user, date);
       store(user, date, { ...current, drafts: { ...current.drafts, [id]: { ...draft, created_at: new Date().toISOString() } },
-        error: '', generating: false });
+        error: '', generating: Boolean(finish) });
+      if (finish) {
+        job.phase = '正在提交发布';
+        const releaseMessage = await finish(id).catch(() => '图文稿已保存，提交未完成。请到「发布与账号」核对后再提交。');
+        store(user, date, { ...workspace(user, date), generating: false, releaseMessage });
+      }
     } catch (error) {
       console.warn('arXiv editorial generation:', date, job.phase, error.code || '', error.message);
       const current = workspace(user, date);

@@ -72,12 +72,15 @@
 创作页的「发布与账号」按 Eagleye 登录身份管理。用户可自行填写各自的开发凭据，账号、凭据和回执按用户隔离。个人创作稿可提交公众号、小红书及编辑后的 X 单帖。每日 arXiv 精选沿用管理员入口，可提交已编辑的 X 串帖。
 
 - 公众号使用后台的 AppID 和 AppSecret。服务器出口 IP 需要加入该号的白名单。绑定时验证令牌，实际草稿和正式发布权限由微信按公众号授予。可以先选择「仅存公众号草稿箱」。正式提交发布后会查询平台结果并保存文章链接。第一张正文配图作为封面，图片通过微信素材接口上传。这条流程使用微信「发布草稿」能力，群发通知属于微信的另一项能力。
-- X 在开发者后台启用 OAuth 2.0，登记工作台显示的回调地址。填写 Client ID，机密客户端同时填写 Client Secret，然后以本人身份授权。申请的范围为 `tweet.read tweet.write users.read media.write offline.access`。管理员也可配置共用的 X 应用（EAGLEYE_PUBLISHING_X_CLIENT_ID 和可选的 EAGLEYE_PUBLISHING_X_CLIENT_SECRET），普通用户即可直接授权自己的 X 账号。开发者应用的额度、写入和媒体权限以 X 后台为准。
+- 用免费 Buffer 账号连接 X 频道，然后在「发布与账号 → 连接 X · Buffer 免费版」填入本人的 Personal Access Key。Key 需要读取账号、读取帖子和发布帖子。管理员也可在 Buffer 登记共用的 OAuth App Client，给用户提供「通过 Buffer 授权」入口。每个人分别授权自己的 Buffer 账号。
+- 「个人创作」「每日 arXiv 精选」与「发布与账号」对已登录且邮箱已验证的用户开放。个人修改和配图按 Eagleye 账号保存。选材后可点「生成并发布」，也可先生成，审稿后点「发布当前稿件」。选择带有「X · Buffer」标记的频道发 X。时间留空立即提交，填写时间则按操作设备所用的时区排程。排程在 Eagleye 保存，到时才把这一版图文提交给 Buffer。发布记录区分 Buffer 受理和 X 发布确认。
 - 小红书普通账号走图文交接。Eagleye 保存当次稿件并提供图文包与创作服务平台入口。本人发布后，可把真实笔记链接录入发布记录。公开 OAuth 接口当前提供 `basic_info`，没有开放普通账号的服务端发帖权限。拥有正式合作接口时，按该接口授权范围单独接入。
 
 在草稿上点「发布当前稿件」并勾选账号。任务保存提交时的稿件及图片，公众号和 X 可立即提交或设定时间。工作台支持查看回执、取消待处理任务，或对明确失败的任务重试。撤回公众号草稿、公众号文章或 X 帖子需要显式确认。遇到平台写入结果未知时，先在平台后台检查，再决定如何处理；系统会保留已有回执并停止自动补发。
 
-部署时先应用 `061_social_publishing.sql`，在服务器的私有配置中设置 `EAGLEYE_PUBLISHING_CREDENTIAL_KEY`（用 `openssl rand -base64 32` 生成，备份并长期保留）与 `EAGLEYE_PUBLISHING_PUBLIC_URL`（网站 HTTPS origin）。X 回调路径为 `/api/publishing/social/x/return`。用户凭据以所有者绑定的 AES-256-GCM 密文存储。
+部署时应用 `061_social_publishing.sql` 与 `062_publishing_buffer.sql`，在服务器的私有配置中设置 `EAGLEYE_PUBLISHING_CREDENTIAL_KEY`（首次用 `openssl rand -base64 32` 生成，备份并长期保留）与 `EAGLEYE_PUBLISHING_PUBLIC_URL`（网站 HTTPS origin）。用户凭据以所有者绑定的 AES-256-GCM 密文存储。
+
+Buffer OAuth 可选配置为 `EAGLEYE_PUBLISHING_BUFFER_CLIENT_ID` 与 `EAGLEYE_PUBLISHING_BUFFER_CLIENT_SECRET`。在 Buffer「Settings → API → App Clients」创建 Private Client，勾选 `account:read`、`posts:read`、`posts:write`，授权时同时请求 `offline_access`。回调地址为网站 HTTPS origin 加 `/api/publishing/social/buffer/return`。直连 X 回调路径为 `/api/publishing/social/x/return`。Buffer 通过限时签名 URL 读取此次提交的配图，其他稿件和原始工作区接口需要登录。
 
 官方参考
 

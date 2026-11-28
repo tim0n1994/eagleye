@@ -340,17 +340,19 @@ export async function initApp() {
       await refreshAuthState();
     }
     if (!_currentUser && !AUTH_ROUTES.has(path)) {
-      window.location.href = '/login';
+      window.location.href = path === '/publishing/arxiv' ? '/login?next=arxiv' : path === '/publishing' ? '/login?next=publishing' : '/login';
       return false;
     }
     if (_currentUser && !AUTH_ROUTES.has(path) && path!=='/billing') {
       await refreshAuthState();
-      if (!_currentUser?.billing?.access) { window.location.href='/billing'; return false; }
-      if (_currentUser.billing.plan!=='analyst' && /^\/(topics|trends|trajectory|graph|watchlist|discover|signals)(\/|$)/.test(path)) { window.location.href='/billing?upgrade=analyst'; return false; }
+      const publishingWorkbench = ['/publishing', '/publishing/arxiv'].includes(path) && _currentUser?.email_verified;
+      if (!_currentUser?.billing?.access && !publishingWorkbench) { window.location.href='/billing'; return false; }
+      if (_currentUser?.billing?.plan!=='analyst' && /^\/(topics|trends|trajectory|graph|watchlist|discover|signals)(\/|$)/.test(path)) { window.location.href='/billing?upgrade=analyst'; return false; }
     }
     // If logged in and on auth page, redirect to home
     if (_currentUser && ['/login','/register'].includes(path)) {
-      window.location.href = '/';
+      const next = path === '/login' && new URLSearchParams(location.search).get('next');
+      window.location.href = next === 'arxiv' ? '/publishing/arxiv' : next === 'publishing' ? '/publishing' : '/';
       return false;
     }
 

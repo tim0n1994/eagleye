@@ -115,6 +115,7 @@ export async function renderArxivEditorial() {
         <button type="button" class="pub-primary" data-arv-action="generate" ${busy || state.busy || !state.selection.length ? 'disabled' : ''}>
           ${h(state.job || (state.busy ? '另一期正在生成' : (state.draft ? '按选材另生成一版' : '生成三平台稿件')))}
         </button>
+        <button type="button" data-arv-action="generate-release" ${busy || state.busy || !state.selection.length ? 'disabled' : ''}>生成并发布</button>
       </div>
     </section>`;
   }
@@ -289,7 +290,7 @@ export async function renderArxivEditorial() {
     } else if (state.job) {
       status(state.job + '，可以继续核对和编辑已有稿件。');
     } else {
-      status(state.date === state.today ? '' : '显示最近可用或所选期次 · ' + state.date);
+      status(state.release_message || (state.date === state.today ? '' : '显示最近可用或所选期次 · ' + state.date));
     }
   }
 
@@ -302,6 +303,7 @@ export async function renderArxivEditorial() {
     state.job = data.job;
     state.busy = data.busy;
     state.error = data.error;
+    state.release_message = data.release_message;
     state.versions = data.versions;
     if (!state.draft && data.draft) {
       state.draft = data.draft;
@@ -316,7 +318,20 @@ export async function renderArxivEditorial() {
       generate.textContent = state.job || (state.busy ? '另一期开启了生成' : (state.draft ? '按选材另生成一版' : '生成三平台稿件'));
     }
     showStatus();
-    if (completed) status('新稿件已生成，可从「稿件版本」切换。');
+    const release = $('[data-arv-action="generate-release"]');
+    if (release) release.disabled = state.busy || !state.selection.length;
+    if (completed && !state.release_message) status('新稿件已生成，可从「稿件版本」切换。');
+  }
+
+  async function generateEdition(release) {
+    await save();
+    const data = await request(query('/generate', { date: state.date }), { method: 'POST', ...(release ? { body: { release } } : {}) });
+    state.busy = true;
+    state.error = '';
+    state.release_message = '';
+    state.job = data.job;
+    renderCandidates();
+    showStatus();
   }
 
   async function downloadPackage() {
@@ -352,6 +367,8 @@ export async function renderArxivEditorial() {
       setHeaderButtons();
       const generate = $('[data-arv-action="generate"]');
       if (generate) generate.disabled = state.busy || !state.selection.length;
+      const release = $('[data-arv-action="generate-release"]');
+      if (release) release.disabled = state.busy || !state.selection.length;
     }
   }
 
@@ -463,15 +480,8 @@ export async function renderArxivEditorial() {
     }
     void run(async () => {
       if (action === 'save') { await save(); status('修改已保存。'); }
-      if (action === 'generate') {
-        await save();
-        const data = await request(query('/generate', { date: state.date }), { method: 'POST' });
-        state.busy = true;
-        state.error = '';
-        state.job = data.job;
-        renderCandidates();
-        showStatus();
-      }
+      if (action === 'generate') await generateEdition();
+      if (action === 'generate-release') await openSocial({ generate: generateEdition });
       if (action === 'download') {
         status('正在打包三个平台的文稿和配图…');
         const blob = await downloadPackage();

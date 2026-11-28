@@ -167,6 +167,7 @@ function requiredPlan(path,apiKey=false) {
   return apiKey || /^\/api\/(topics|trends|entities|entity|trajectory|graph|kg|watchlist|discovery|radar|signals|compare|stories|auth\/keys)(\/|$)/.test(path) || /feed\.xml$/.test(path) || /^\/(feed|rss|opml)\.(xml|json)$/.test(path) ? 'analyst':'reader';
 }
 function gate(user,path,apiKey=false) {
+  if (!apiKey && user?.email_verified && user.status === 'active' && path.startsWith('/api/publishing/')) return null;
   const entitlement=status(user);
   if (!entitlement.access) return {error:'Subscription required',code:'subscription_required',requiredPlan:'reader'};
   if (requiredPlan(path,apiKey)==='analyst' && entitlement.plan!=='analyst') return {error:'Analyst plan required',code:'upgrade_required',requiredPlan:'analyst'};

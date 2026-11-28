@@ -97,31 +97,56 @@ function registerSocialRoutes(routes) {
     }
     return sendJSON(res, 200, { ...await social.connect(req.user.id, body), ...social.overview(req.user.id) });
   });
-  // A top-level return from X has no SameSite=Strict session cookie. The
+  // A top-level OAuth return has no SameSite=Strict session cookie. The
   // same-origin POST below carries that cookie and checks the original owner.
-  routes['/api/publishing/social/x/return'] = async (req, res) => {
+  const authorizationReturn = (provider, label) => async (req, res) => {
     if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
     const nonce = randomBytes(18).toString('base64');
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'` });
-    res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>连接 X · Eagleye</title>
-      <p id="status" role="status">正在保存 X 授权…</p><a href="/publishing">返回创作工作台</a>
+    res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>连接 ${label} · Eagleye</title>
+      <p id="status" role="status">正在保存 ${label} 授权…</p><a href="${provider === 'buffer' ? '/publishing/arxiv' : '/publishing'}">返回创作工作台</a>
       <script nonce="${nonce}">(async () => {
         const params = new URLSearchParams(location.search);
         history.replaceState(null, '', location.pathname);
-        const response = await fetch('/api/publishing/social/x/callback', { method: 'POST', credentials: 'same-origin',
+        if (params.has('error')) throw new Error('授权未完成，请返回后重新连接。');
+        const response = await fetch('/api/publishing/social/${provider}/callback', { method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: params.get('state'), code: params.get('code') }) });
-        if (response.ok) return location.replace('/publishing?social=connected');
         const result = await response.json();
-        throw new Error(response.status === 401 ? '请登录原来的 Eagleye 账号，再发起授权。' : result.error || 'X 授权失败。');
+        if (response.ok) {
+          const page = result.return_path === '/publishing/arxiv' ? result.return_path : '/publishing';
+          return location.replace(page + '?social=${provider === 'buffer' ? 'buffer-connected' : 'connected'}');
+        }
+        throw new Error(response.status === 401 ? '请登录原来的 Eagleye 账号，再发起授权。' : result.error || '${label} 授权失败。');
       })().catch(error => { document.getElementById('status').textContent = error.message; });</script></html>`);
   };
+  routes['/api/publishing/social/x/return'] = authorizationReturn('x', 'X');
+  routes['/api/publishing/social/buffer/return'] = authorizationReturn('buffer', 'Buffer');
   routes['/api/publishing/social/x/callback'] = socialRoute(['POST'], async (req, res) => {
     await social.completeX(req.user.id, await payload(req, 5000));
     sendJSON(res, 200, { connected: true });
   });
+  routes['/api/publishing/social/buffer/callback'] = socialRoute(['POST'], async (req, res) => {
+    const returnPath = await social.completeBuffer(req.user.id, await payload(req, 8000));
+    sendJSON(res, 200, { connected: true, return_path: returnPath });
+  });
+  routes['/api/publishing/social/buffer/image'] = async (req, res, { query }) => {
+    if (!['GET', 'HEAD'].includes(req.method)) return methodNotAllowed(res, ['GET', 'HEAD']);
+    res.setHeader('Cache-Control', 'no-store, private');
+    let asset;
+    if (!['true', '1'].includes(process.env.EAGLEYE_PUBLISHING_PREVIEW)) {
+      try { asset = social.bufferImage(query); }
+      catch { return sendError(res, 503, '图片暂不可用。'); }
+    }
+    if (!asset) return sendError(res, 404, '图片不可用。');
+    res.writeHead(200, {
+      'Content-Type': asset.mime, 'Content-Length': asset.data.length, 'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'none'; sandbox",
+    });
+    res.end(req.method === 'HEAD' ? undefined : asset.data);
+  };
   routes['/api/publishing/social/deliveries'] = socialRoute(['POST'], async (req, res) =>
-    sendJSON(res, 202, await social.enqueue(req.user.id, req.user.role, await payload(req, 24000))));
+    sendJSON(res, 202, await social.enqueue(req.user.id, await payload(req, 24000))));
   routes['/api/publishing/social/action'] = socialRoute(['POST'], async (req, res) => {
     const body = await payload(req, 5000);
     return sendJSON(res, 200, social.action(req.user.id, body.id, body));
@@ -133,16 +158,32 @@ function registerSocialRoutes(routes) {
   });
 }
 
-function startIllustratedDraft(req, res, draft) {
+function startIllustratedDraft(req, res, draft, release) {
   // Completion and recoverable errors are recorded on the draft for polling.
-  publishing.generateDraft(req.user.id, draft.id, { illustrated: true }).catch(() => {});
+  const owner = req.user.id;
+  publishing.generateDraft(owner, draft.id, { illustrated: true }).then(async ready => {
+    if (!release || ready.status !== 'ready' || ready.generation_stage === 'image_failed') return;
+    const source = { kind: 'personal', id: ready.id, revision: ready.updated_at };
+    const message = await require('../services/social-publishing').releaseGenerated(owner, source, release);
+    publishing.recordReleaseMessage(owner, ready.id, message);
+  }).catch(() => {});
   return sendJSON(res, 202, { draft });
+}
+
+function requestedRelease(req, input) {
+  if (input === undefined) return null;
+  if (req.authViaApiKey || ['true', '1'].includes(process.env.EAGLEYE_PUBLISHING_PREVIEW)) {
+    throw httpError(403, '请登录正式站点，选择要发布的账号。');
+  }
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+    throw httpError(415, '请求须使用 JSON。');
+  }
+  return require('../services/social-publishing').releasePlan(req.user.id, input);
 }
 
 function registerArxivEditorialRoutes(routes) {
   const editorial = require('../services/arxiv-editorial-workspace');
   const arxivRoute = (methods, handler) => route(methods, async (req, res, parsed) => {
-    if (req.user.role !== 'admin') return sendError(res, 403, '每日 arXiv 精选仅向工作台管理员开放。');
     const { date, draft, slot, mode, format, index, revision } = parsed.query;
     return handler(req, res, { date, draft, slot, mode, format, index, revision });
   });
@@ -152,8 +193,14 @@ function registerArxivEditorialRoutes(routes) {
     sendJSON(res, 200, await editorial.saveWorkspace(req.user.id, editorial.dateValue(date), await readJSON(req, 50000))));
   routes['/api/publishing/arxiv/draft'] = arxivRoute(['PUT'], async (req, res, { date, draft }) =>
     sendJSON(res, 200, await editorial.saveDraft(req.user.id, editorial.dateValue(date), draft, await readJSON(req, 40000))));
-  routes['/api/publishing/arxiv/generate'] = arxivRoute(['POST'], async (req, res, { date }) =>
-    sendJSON(res, 202, await editorial.generate(req.user.id, editorial.dateValue(date))));
+  routes['/api/publishing/arxiv/generate'] = arxivRoute(['POST'], async (req, res, { date }) => {
+    const body = await readJSON(req, 24000);
+    const release = requestedRelease(req, body?.release);
+    const editionDate = editorial.dateValue(date);
+    const finish = release ? id => require('../services/social-publishing')
+      .releaseGenerated(req.user.id, { kind: 'arxiv', id, date: editionDate, revision: '0' }, release) : null;
+    return sendJSON(res, 202, await editorial.generate(req.user.id, editionDate, finish));
+  });
   routes['/api/publishing/arxiv/image'] = arxivRoute(['GET', 'POST'], async (req, res, { date, draft, slot, mode, revision }) => {
     const editionDate = editorial.dateValue(date);
     if (req.method === 'POST') {
@@ -204,8 +251,9 @@ function registerPublishingRoutes(routes) {
   routes['/api/publishing/drafts'] = route(['GET', 'POST'], async (req, res) => {
     if (req.method === 'GET') return sendJSON(res, 200, { drafts: publishing.listDrafts(req.user.id) });
     const body = await readJSON(req, 65536);
+    const release = requestedRelease(req, body?.release);
     const created = publishing.createDraft(req.user.id, body);
-    if (body.illustrated === true) return startIllustratedDraft(req, res, created);
+    if (body.illustrated === true || release) return startIllustratedDraft(req, res, created, release);
     // Old clients still wait for a single HTTP response.
     const draft = await publishing.generateDraft(req.user.id, created.id, { timeoutMs: 88000 });
     return sendJSON(res, 201, { draft });

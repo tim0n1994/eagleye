@@ -108,7 +108,8 @@ export async function renderLogin(_params) {
       submitButton.disabled = true;
       submitButton.textContent = xt('reader.signing_in');
       await API.login(email, password);
-      window.location.href = '/';
+      const next = new URLSearchParams(location.search).get('next');
+      window.location.href = next === 'arxiv' ? '/publishing/arxiv' : next === 'publishing' ? '/publishing' : '/';
     } catch (err) {
       errEl.textContent = readerError(err.message);
     } finally {

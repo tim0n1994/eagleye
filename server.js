@@ -345,7 +345,8 @@ async function handleRequest(req, res) {
     const routeMap = {};
     registerRoutes(routeMap);
 
-    const publicApi = new Set(['/api/auth/forgot-password','/api/auth/reset-password','/api/auth/login','/api/auth/register','/api/auth/resend','/api/auth/verify','/api/auth/me','/api/auth/logout','/api/billing/plans','/api/billing/webhook','/api/publishing/social/x/return']);
+    const publicApi = new Set(['/api/auth/forgot-password','/api/auth/reset-password','/api/auth/login','/api/auth/register','/api/auth/resend','/api/auth/verify','/api/auth/me','/api/auth/logout','/api/billing/plans','/api/billing/webhook',
+      '/api/publishing/social/x/return', '/api/publishing/social/buffer/return', '/api/publishing/social/buffer/image']);
     const isFeed = /\/feed\.xml$/.test(pathname) || /^\/feed\//.test(pathname) || ['/feed.xml','/rss.xml','/feed.json','/opml.xml','/rss-proxy','/email/digest'].includes(pathname);
     if ((pathname.startsWith('/api/') && !publicApi.has(pathname)) || isFeed) {
       const auth = require('./server/services/auth');
