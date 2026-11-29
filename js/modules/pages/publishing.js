@@ -2,6 +2,7 @@ import { escapeHtml as h, escapeAttr as a } from '../utils.js';
 import { getLanguage } from '../i18n.js';
 import { router } from '../router.js';
 import { publishingTabs } from './publishing-tabs.js';
+import { createPublishingPreview } from './publishing-preview.js';
 import { createSocialPublishing } from './social-publishing.js';
 import { publishing, publishingRequest as request } from '../publishing-editor.js';
 
@@ -107,8 +108,7 @@ export async function renderPublishing() {
   const controller = new AbortController();
   let active = true;
   let loaded = false;
-  let noteTimer, briefTimer, pollTimer, previewController;
-  let urls = [];
+  let noteTimer, briefTimer, pollTimer;
   let list = [];
   let stylePresets = [];
   let entry = null;
@@ -128,12 +128,6 @@ export async function renderPublishing() {
     if (!active) return;
     const target = $('[data-pub-message]');
     if (target) { target.textContent = value; target.classList.toggle('pub-error', error); }
-  }
-
-  function cleanupPreview() {
-    previewController?.abort();
-    urls.forEach(url => URL.revokeObjectURL(url));
-    urls = [];
   }
 
   async function saveNotes() {
@@ -381,7 +375,6 @@ export async function renderPublishing() {
 
   function renderCurrent() {
     if (!active) return;
-    cleanupPreview();
     const target = $('[data-pub-current]');
     if (!entry) { target.innerHTML = `<div class="pub-empty pub-start"><span class="pub-kicker">${words('从你的眼光开始', 'Start with your perspective')}</span><h2>${words('你选什么，为什么选，才是这篇的起点。', 'Your choices and your reasons shape the story.')}</h2><p>${words('选好素材，留几句判断，再让 AI 帮你组织成两种平台的表达。每一篇都可以继续修改。', 'Choose the material, add a thought, and let AI help shape it for two platforms. Everything stays editable.')}</p></div>`; return; }
     const draft = entry.draft;
@@ -416,8 +409,7 @@ export async function renderPublishing() {
         ${renderCardImageControls(draft)}
         <div class="pub-actions"><button type="button" data-action="card-add" ${draft.xiaohongshu.cards.length >= 6 ? 'disabled' : ''}>${words('+ 加一张图卡', '+ Add a card')}</button><button type="button" data-action="copy-xhs">${words('复制文案', 'Copy caption')}</button><button type="button" data-export="xiaohongshu-zip">${words('下载图片包', 'Download PNG bundle')}</button></div></section></div>
       <details class="pub-source-snapshot"><summary>${words('生成时的素材与批注快照', 'Sources and notes used for this draft')}</summary>${draft.sources.map((source, index) => `<article><strong>[${index + 1}] ${h(source.title)}</strong>${sourceUrl(source.url) ? `<a href="${a(sourceUrl(source.url))}" target="_blank" rel="noopener noreferrer">${words('查看原文', 'Open source')}</a>` : ''}${source.note ? `<p>${h(source.note)}</p>` : ''}${source.excerpt ? `<blockquote>${h(source.excerpt)}</blockquote>` : ''}</article>`).join('')}</details>
-      <div class="pub-approve"><p>${words('这篇已经像你了吗？确认并修改之后，再将它留作后续的文风参考。', 'Does this sound like you? Add it as a voice reference after reviewing and editing it.')}</p><button type="button" data-action="approve-sample">${words('把这篇收录为我的风格样本', 'Add this as an approved voice sample')}</button></div>
-      <section class="pub-preview" data-pub-preview hidden><h3>${words('发布预览', 'Export preview')}</h3><p class="pub-muted">${words('预览对应最近保存的版本。继续编辑后，请重新保存并预览。', 'This shows the saved version. Save and refresh after further edits.')}</p><div class="pub-preview-layout"><iframe title="${words('公众号排版预览', 'WeChat layout preview')}" sandbox="" data-wechat-preview></iframe><div class="pub-image-previews" data-xhs-preview></div></div></section>`;
+      <div class="pub-approve"><p>${words('这篇已经像你了吗？确认并修改之后，再将它留作后续的文风参考。', 'Does this sound like you? Add it as a voice reference after reviewing and editing it.')}</p><button type="button" data-action="approve-sample">${words('把这篇收录为我的风格样本', 'Add this as an approved voice sample')}</button></div>`;
     updateStatus();
   }
 
@@ -604,9 +596,6 @@ export async function renderPublishing() {
     if (!entry) return;
     entry.dirty = true;
     entry.revision += 1;
-    cleanupPreview();
-    const preview = $('[data-pub-preview]');
-    if (preview) preview.hidden = true;
     updateStatus();
   }
 
@@ -616,34 +605,22 @@ export async function renderPublishing() {
     return response;
   }
 
-  async function preview() {
+  async function preparePreview() {
     const target = entry;
     const saved = await saveDraft(target);
-    if (!active || entry !== target) return;
-    cleanupPreview();
-    previewController = new AbortController();
-    const signal = previewController.signal;
-    const previewRevision = target.revision;
-    const html = await (await exportResponse(saved, 'wechat-html', signal)).text();
-    if (!active || signal.aborted || entry !== target || previewRevision !== target.revision) return;
-    $('[data-pub-preview]').hidden = false;
-    $('[data-wechat-preview]').srcdoc = html;
-    const gallery = $('[data-xhs-preview]');
-    gallery.innerHTML = saved.xiaohongshu.cards.map((_, index) => `<figure><div data-image-slot="${index}">${words('图卡生成中…', 'Rendering card…')}</div><figcaption>${words('图卡', 'Card')} ${index + 1}</figcaption></figure>`).join('');
-    await Promise.allSettled(saved.xiaohongshu.cards.map(async (_, index) => {
-      try {
-        const response = await fetch(`/api/publishing/drafts/${encodeURIComponent(saved.id)}/cards/${index}.png`, { credentials: 'same-origin', signal });
-        if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.error || `${response.status}`); }
-        const blob = await response.blob();
-        if (!active || signal.aborted || entry !== target || previewRevision !== target.revision) return;
-        const url = URL.createObjectURL(blob); urls.push(url);
-        const image = document.createElement('img'); image.src = url; image.alt = `${words('图卡', 'Card')} ${index + 1}: ${saved.xiaohongshu.cards[index].title}`;
-        gallery.querySelector(`[data-image-slot="${index}"]`).replaceChildren(image);
-      } catch (error) {
-        if (!active || signal.aborted || entry !== target) return;
-        const slot = gallery.querySelector(`[data-image-slot="${index}"]`); slot.textContent = error.message; slot.classList.add('pub-error');
-      }
-    }));
+    if (entry !== target || target.dirty) throw new Error(words('稿件在保存时更新。请重新打开预览。', 'The draft changed while saving. Open the preview again.'));
+    const base = '/api/publishing/drafts/' + encodeURIComponent(saved.id);
+    const revision = 'revision=' + encodeURIComponent(saved.updated_at);
+    const firstPlacement = saved.wechat.images?.[0];
+    return {
+      author: window.__currentUser?.()?.display_name || 'Eagleye',
+      date: new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(saved.updated_at)),
+      note: saved.xiaohongshu,
+      xPosts: [{ text: saved.x_text }],
+      xCover: firstPlacement ? assetUrl(saved, { id: firstPlacement.image_id }) : '',
+      cardUrl: index => `${base}/cards/${index}.png?${revision}`,
+      wechatUrl: `${base}/export?format=wechat-html&${revision}`,
+    };
   }
 
   async function download(format) {
@@ -789,7 +766,7 @@ export async function renderPublishing() {
     if (action === 'save-draft') { await saveDraft(); await refreshList(); message(words('草稿已保存。', 'Draft saved.')); }
     if (action === 'save-voice') { await saveVoice(); message(words('写作偏好已保存。', 'Writing preferences saved.')); }
     if (action === 'save-sources') { await saveNotes(); await saveBrief(); message(words('选材与批注已保存。', 'Selections and notes saved.')); }
-    if (action === 'preview') return preview();
+    if (action === 'preview') return openPreview('wechat', preparePreview);
     if (action === 'approve-sample') return approveSample();
     if (action === 'refresh-list') return refreshList();
     if (action === 'reload') { await saveNotes(); await saveBrief(); await publishing.reload(); return router.rerenderCurrentRoute(); }
@@ -819,7 +796,7 @@ export async function renderPublishing() {
 
   const unsubscribe = publishing.subscribe(() => { if (active) { updateStatus(); if (publishing.state.error) message(publishing.state.error, true); } });
   router.onCleanup(() => {
-    active = false; controller.abort(); unsubscribe(); clearInterval(pollTimer); cleanupPreview();
+    active = false; controller.abort(); unsubscribe(); clearInterval(pollTimer);
     saveNotes().catch(() => {}); saveBrief().catch(() => {});
   });
 
@@ -831,6 +808,7 @@ export async function renderPublishing() {
       <p class="pub-muted">${words('样本可以是你写过的短评或文章。只借鉴表达习惯，不搬用其中的经历。', 'Use your own comments or articles. Samples guide expression, not new facts.')}</p><label class="pub-field"><span>${words('希望怎么写，避免怎么写', 'Preferences and things to avoid')}</span><textarea data-voice="guidance" rows="5" maxlength="12000"></textarea></label><label class="pub-field"><span>${words('我认可的文字样本', 'Writing I recognize as mine')}</span><textarea data-voice="samples" rows="9" maxlength="12000"></textarea></label><span class="pub-muted" data-pub-voice-state></span><button type="button" data-action="save-voice">${words('保存写作偏好', 'Save writing preferences')}</button></details><section class="pub-panel"><div class="pub-section-title"><h3>${words('我的草稿', 'My drafts')}</h3><button type="button" data-action="refresh-list">${words('刷新', 'Refresh')}</button></div><button type="button" data-action="new">${words('+ 新的组合', '+ New composition')}</button><div data-pub-drafts></div></section></fieldset></aside><div class="pub-main" data-pub-current></div></div></section>`;
 
   const openSocial = createSocialPublishing(container.firstElementChild, controller.signal);
+  const openPreview = createPublishingPreview(container.firstElementChild, controller.signal);
   $('[data-social-manage]').addEventListener('click', () => void openSocial(), { signal: controller.signal });
 
   container.addEventListener('input', event => {

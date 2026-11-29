@@ -1,40 +1,37 @@
 import { escapeHtml as h, escapeAttr as a } from '../utils.js';
+import { getLanguage } from '../i18n.js';
 
-const platforms = { red: '小红书', x: 'X', wechat: '公众号' };
-const author = '论文笔记';
+const words = (zh, en) => getLanguage() === 'zh' ? zh : en;
 
 function readingHeader(label, type) {
   return `<div class="arv-reading-header"><strong>${label}</strong><span>${type}</span></div>`;
 }
 
-function byline(date) {
+function byline({ author, date }) {
   return `<div class="arv-reading-byline">
     <span class="arv-reading-avatar" aria-hidden="true">E</span>
-    <strong>${author}</strong><time datetime="${a(date)}">${h(date)}</time>
+    <strong>${h(author)}</strong><time datetime="${a(date)}">${h(date)}</time>
   </div>`;
 }
 
-function xThread({ date, draft, xCover, paperUrl }) {
-  const linked = new Set();
-  return readingHeader('X', draft.x.length + ' 条串帖') + draft.x.map((post, i) => {
-    const paper = linked.has(post.link_id) ? null : draft.papers.find(item => item.id === post.link_id);
-    if (paper) linked.add(paper.id);
-    const url = paper ? paperUrl(paper.version || paper.id) : '';
-    return `<article class="arv-thread-post">
-      ${byline(date)}
+function xThread(model) {
+  const { xPosts, xCover } = model;
+  const thread = xPosts.length > 1;
+  return readingHeader('X', thread ? words(xPosts.length + ' 条串帖', xPosts.length + '-post thread') : words('单帖', 'Post')) +
+    xPosts.map(({ text, url }, i) => `<article class="arv-thread-post">
+      ${byline(model)}
       <div class="arv-thread-body">
-        <p>${i + 1}/${draft.x.length} ${h(post.text.trim())}</p>
+        <p>${thread ? (i + 1) + '/' + xPosts.length + ' ' : ''}${h(text.trim())}</p>
         ${url ? `<a href="${a(url)}" target="_blank" rel="noopener noreferrer">${h(url.replace(/^https:\/\//, ''))}</a>` : ''}
-        ${i === 0 && xCover ? `<img src="${a(xCover)}" alt="首帖配图" data-preview-image>` : ''}
+        ${i === 0 && xCover ? `<img src="${a(xCover)}" alt="${words('首帖配图', 'Lead post image')}" data-preview-image>` : ''}
       </div>
-    </article>`;
-  }).join('');
+    </article>`).join('');
 }
 
-function redNote({ date, draft, cardUrl }) {
-  const note = draft.xiaohongshu;
-  return `${readingHeader('小红书', '图文笔记')}${byline(date)}
-    <div class="arv-reading-gallery" aria-label="小红书图卡">
+function redNote(model) {
+  const { note, cardUrl } = model;
+  return `${readingHeader(words('小红书', 'Xiaohongshu'), words('图文笔记', 'Photo note'))}${byline(model)}
+    ${note.cards.length ? `<div class="arv-reading-gallery" aria-label="小红书图卡">
       <div class="arv-reading-track" data-preview-track>
         ${note.cards.map((card, i) => `<figure class="arv-reading-slide">
           <img src="${a(cardUrl(i))}" alt="图卡 ${i + 1} · ${a(card.title || '未命名')}" ${i ? 'loading="lazy"' : ''} draggable="false" data-preview-image>
@@ -46,7 +43,7 @@ function redNote({ date, draft, cardUrl }) {
     </div>
     <nav class="arv-reading-dots" aria-label="选择图卡">
       ${note.cards.map((card, i) => `<button type="button" aria-label="第 ${i + 1} 张 · ${a(card.title || '未命名')}" aria-current="${i === 0}"></button>`).join('')}
-    </nav>
+    </nav>` : ''}
     <article class="arv-reading-note">
       <h3>${h(note.title)}</h3><p>${h(note.caption)}</p>
       ${note.tags.length ? `<p class="arv-reading-tags">${h(note.tags.map(tag => '#' + tag.replace(/^#+/, '')).join('  '))}</p>` : ''}
@@ -116,8 +113,9 @@ function bindCarousel(panel, signal) {
   signal.addEventListener('abort', () => resize.disconnect(), { once: true });
 }
 
-async function wechatArticle(panel, { date, wechatUrl }, signal) {
-  panel.innerHTML = readingHeader('公众号', '文章阅读') + '<p class="arv-reading-message" role="status">正在排版…</p>';
+async function wechatArticle(panel, { author, date, wechatUrl }, signal) {
+  panel.innerHTML = readingHeader(words('公众号', 'WeChat'), words('文章阅读', 'Article')) +
+    `<p class="arv-reading-message" role="status">${words('正在排版…', 'Formatting the article…')}</p>`;
   const message = panel.querySelector('[role="status"]');
   try {
     const response = await fetch(wechatUrl, { signal, credentials: 'same-origin' });
@@ -142,19 +140,28 @@ async function wechatArticle(panel, { date, wechatUrl }, signal) {
   }
 }
 
-export function createArxivPreview(dialog, routeSignal) {
+export function createPublishingPreview(root, routeSignal) {
+  const platforms = { red: words('小红书', 'Xiaohongshu'), x: 'X', wechat: words('公众号', 'WeChat') };
+  const dialog = document.createElement('dialog');
+  dialog.className = 'arv-dialog arv-release-preview';
+  dialog.setAttribute('aria-labelledby', 'publishing-preview-title');
+  dialog.innerHTML = `<header class="arv-release-header">
+    <h3 id="publishing-preview-title">${words('预览发布效果', 'Publication preview')}</h3>
+    <form method="dialog"><button autofocus>${words('关闭', 'Close')}</button></form>
+  </header><div data-preview-content></div>`;
+  root.append(dialog);
   let session;
   const end = () => { session?.abort(); session = undefined; };
   // A queued close event from the previous opening can arrive after reopening.
   dialog.addEventListener('close', () => { if (!dialog.open) end(); }, { signal: routeSignal });
-  routeSignal.addEventListener('abort', end, { once: true });
+  routeSignal.addEventListener('abort', () => { end(); dialog.remove(); }, { once: true });
 
   return async function open(initialTab, prepare) {
     end();
     session = new AbortController();
     const { signal } = session;
     const content = dialog.querySelector('[data-preview-content]');
-    content.innerHTML = '<p class="arv-reading-message" role="status">正在读取当前稿件…</p>';
+    content.innerHTML = `<p class="arv-reading-message" role="status">${words('正在读取当前稿件…', 'Loading the current draft…')}</p>`;
     if (!dialog.open) dialog.showModal();
     let model;
     try {
@@ -186,7 +193,7 @@ export function createArxivPreview(dialog, routeSignal) {
           void wechatArticle(panel, model, signal);
         } else {
           panel.innerHTML = name === 'red' ? redNote(model) : xThread(model);
-          if (name === 'red') bindCarousel(panel, signal);
+          if (name === 'red' && model.note.cards.length) bindCarousel(panel, signal);
         }
       }
       dialog.scrollTop = 0;

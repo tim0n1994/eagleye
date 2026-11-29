@@ -173,7 +173,7 @@ export function createSocialPublishing(root, signal) {
           <p class="pub-muted">首次建议存入草稿箱核对排版。提交图文发布需要公众号开通发布接口。</p>
         </details>` : ''}
         ${x && source?.kind === 'personal' ? `<details data-channel-options="x" hidden open><summary>X 单帖</summary>
-          <label class="pub-field"><span>确认发到 X 的文字</span><textarea name="text" rows="4" maxlength="600">${h(clip(draft.wechat.summary || draft.wechat.title, 125))}</textarea></label>
+          <label class="pub-field"><span>确认发到 X 的文字</span><textarea name="text" rows="4" maxlength="600">${h(draft.x_text)}</textarea></label>
         </details>` : ''}
         ${li && draft ? `<label class="pub-field" data-channel-options="linkedin" hidden><span>LinkedIn 正文</span><textarea name="linkedin_text" rows="5" maxlength="3000">${h([draft.wechat.title,draft.wechat.summary,draft.sources?.[0]?.url || draft.papers?.[0]?.url].filter(Boolean).join('\n\n'))}</textarea></label>` : ''}
         ${bili.length ? `<fieldset data-channel-options="bilibili" hidden><legend>B 站专栏</legend>

@@ -192,7 +192,12 @@ function parseStoredJSON(value, fallback) {
   }
 }
 
+function defaultXPost(wechat) {
+  return Array.from(String(wechat.summary || wechat.title || '').trim()).slice(0, 125).join('');
+}
+
 function rowToDraft(row) {
+  const wechat = parseStoredJSON(row.wechat_json, { title: '', summary: '', markdown: '' });
   return {
     id: row.id,
     title: row.title,
@@ -204,7 +209,8 @@ function rowToDraft(row) {
     status_message: row.status_message || '',
     generation_stage: row.generation_stage || '',
     style_preset: row.style_preset || null,
-    wechat: parseStoredJSON(row.wechat_json, { title: '', summary: '', markdown: '' }),
+    wechat,
+    x_text: defaultXPost(wechat),
     xiaohongshu: parseStoredJSON(row.xiaohongshu_json, { title: '', caption: '', tags: [], cards: [] }),
     sources: parseStoredJSON(row.sources_json, []),
     warnings: parseStoredJSON(row.warnings_json, []),
@@ -219,12 +225,15 @@ function getDraftRow(userId, draftId) {
   return { db, row };
 }
 
-function getDraft(userId, draftId, { recover = false } = {}) {
+function getDraft(userId, draftId, { recover = false, revision } = {}) {
   const current = getDraftRow(userId, draftId);
   let { row } = current;
   if (recover && row.status === 'generating' && !activeGenerations.has(userId)) {
     recoverInterruptedGenerations(current.db, userId);
     row = getDraftRow(userId, draftId).row;
+  }
+  if (revision !== undefined && revision !== row.updated_at) {
+    throw httpError(409, '稿件版本已更新，请关闭后重新预览。');
   }
   const draft = rowToDraft(row);
   draft.images = require('./publishing-media').listImages(userId, draftId);
@@ -803,8 +812,8 @@ function loadRenderer() {
   }
 }
 
-async function exportDraft(userId, draftId, format) {
-  const draft = getDraft(userId, draftId);
+async function exportDraft(userId, draftId, format, revision) {
+  const draft = getDraft(userId, draftId, { revision });
   if (draft.status !== 'ready') {
     throw httpError(409, draft.status === 'generating' ? 'The draft is still generating' : 'A failed draft has no export content');
   }
@@ -819,8 +828,8 @@ async function exportDraft(userId, draftId, format) {
   return renderer.exportDraft(draft, format);
 }
 
-async function renderCard(userId, draftId, index) {
-  const draft = getDraft(userId, draftId);
+async function renderCard(userId, draftId, index, revision) {
+  const draft = getDraft(userId, draftId, { revision });
   if (draft.status !== 'ready') {
     throw httpError(409, draft.status === 'generating' ? 'The draft is still generating' : 'A failed draft has no rendered cards');
   }
@@ -867,6 +876,7 @@ function workspaceResponse(userId) {
 }
 
 module.exports = {
+  defaultXPost,
   generationVoice,
   recordReleaseMessage,
   getWorkspaceState,

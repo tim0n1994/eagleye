@@ -43,7 +43,7 @@ async function dates() {
 async function inputs(date) {
   const dir = path.join(root(), date);
   const candidates = await optional(() => fs.readFile(path.join(dir, '候选.json'), 'utf8'));
-  if (!candidates) return { candidates: [], background: null };
+  if (!candidates) return { candidates: [], background: null, candidatesPrepared: false };
   // The timer publishes the draft directory with a single rename after all
   // source files are present. The workspace never writes into that directory.
   const draftDir = path.join(dir, '成稿');
@@ -53,7 +53,7 @@ async function inputs(date) {
     background = JSON.parse(manifest);
     background.wechat.markdown = await fs.readFile(path.join(draftDir, '公众号正文.md'), 'utf8');
   }
-  return { candidates: JSON.parse(candidates).papers, background };
+  return { candidates: JSON.parse(candidates).papers, background, candidatesPrepared: true };
 }
 
 function workspace(user, date) {
@@ -98,15 +98,31 @@ function displayDraft(state, base, id) {
 
 async function readEdition(user, requested) {
   const available = await dates();
-  const date = requested ? dateValue(requested) : available[0] || writeDate();
-  const { candidates, background } = await inputs(date);
-  const state = workspace(user, date);
+  const today = writeDate();
+  const preferred = requested ? dateValue(requested) : available[0] || today;
+  let date = preferred;
+  let issue = await inputs(date);
+  let state = workspace(user, date);
+  const hasContent = (value, work) => value.candidates.length || value.background || Object.keys(work.drafts).length;
+  if (!requested && !hasContent(issue, state)) {
+    for (const prior of available.slice(1)) {
+      const earlier = await inputs(prior);
+      const earlierState = workspace(user, prior);
+      if (!hasContent(earlier, earlierState)) continue;
+      date = prior;
+      issue = earlier;
+      state = earlierState;
+      break;
+    }
+  }
+  const { candidates, background, candidatesPrepared } = issue;
   const versions = Object.entries(state.drafts).reverse().map(([id, draft]) => ({ id, title: draft.wechat.title, time: draft.created_at }));
   if (background) versions.push({ id: ORIGINAL, title: background.wechat.title });
   const active = baseFor(state, background, state.active) ? state.active : versions[0]?.id || ORIGINAL;
   const job = jobs.get(user);
   return {
-    date, today: writeDate(), dates: available, candidates, versions,
+    date, today, dates: available, candidates, versions, candidates_prepared: candidatesPrepared,
+    fallback_from: date === preferred ? '' : preferred,
     selection: state.selection ?? background?.papers.map(p => p.id) ?? [],
     notes: state.notes, angle: state.angle, revision: state.revision, active,
     draft: displayDraft(state, baseFor(state, background, active), active),

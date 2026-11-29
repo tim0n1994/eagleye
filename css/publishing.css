@@ -79,19 +79,9 @@
 .pub-source-snapshot blockquote { margin: 12px 0; padding-left: 16px; border-left: 2px solid var(--rule); }
 .pub-approve { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--rule); margin: 26px 0; padding: 20px 0; }
 .pub-approve p { flex: 1; min-width: 200px; font-size: 12px; color: var(--fg-dim); line-height: 1.8; margin: 0; }
-.pub-preview[hidden] { display: none; }
-.pub-preview { border-top: 1px solid var(--rule); margin-top: 24px; padding-top: 20px; }
-.pub-preview h3 { font-size: 17px; }
-.pub-preview-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
-.pub-preview iframe { width: 100%; height: 680px; box-sizing: border-box; border: 1px solid var(--rule); border-radius: 8px; background: #fff; }
-.pub-image-previews { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.pub-image-previews figure { margin: 0; min-width: 0; }
-.pub-image-previews img { display: block; width: 100%; height: auto; border-radius: 6px; }
-.pub-image-previews [data-image-slot] { min-height: 160px; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
-.pub-image-previews figcaption { margin-top: 7px; color: var(--fg-mute); font-size: 11px; }
 @media (max-width: 1250px) { .pub-platforms { grid-template-columns: minmax(0, 1fr); } .pub-layout { gap: 24px; grid-template-columns: 290px minmax(0, 1fr); } }
 @media (max-width: 900px) { .pub-layout { grid-template-columns: minmax(0, 1fr); } .pub-page-heading { flex-direction: column; gap: 14px; } .pub-sidebar { max-width: none; } [data-pub-sources] { max-height: 60vh; } .pub-start { padding: 28px 18px; } .pub-draft-heading { flex-direction: column; gap: 10px; } }
-@media (max-width: 500px) { .pub-image-previews { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pub-page-heading h2 { font-size: 27px; } .pub-draft-heading h2 { font-size: 22px; } .publishing-page button { min-height: 40px; } .pub-preview iframe { height: 560px; } }
+@media (max-width: 500px) { .pub-page-heading h2 { font-size: 27px; } .pub-draft-heading h2 { font-size: 22px; } .publishing-page button { min-height: 40px; } }
 
 .pub-image-studio { border-top: 1px solid var(--rule); margin-top: 24px; padding-top: 20px; }
 .pub-image-studio > h3, .pub-card-images h4, .pub-image-panel h4, .pub-image-library h4 { margin: 0 0 12px; font-size: 15px; }

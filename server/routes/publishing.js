@@ -298,7 +298,7 @@ function registerPublishingRoutes(routes) {
 
   routes['/api/publishing/drafts/:id/export'] = route(['GET'], async (req, res, parsed, params) => {
     const format = String(parsed.query?.format || '');
-    const result = await publishing.exportDraft(req.user.id, params.id, format);
+    const result = await publishing.exportDraft(req.user.id, params.id, format, parsed.query?.revision);
     res.writeHead(200, {
       'Content-Type': result.contentType || 'application/octet-stream',
       'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(result.filename || 'draft').replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()),
@@ -308,10 +308,10 @@ function registerPublishingRoutes(routes) {
     return res.end(result.body);
   });
 
-  routes['/api/publishing/drafts/:id/cards/:index.png'] = route(['GET'], async (req, res, _parsed, params) => {
+  routes['/api/publishing/drafts/:id/cards/:index.png'] = route(['GET'], async (req, res, parsed, params) => {
     const parsedIndex = Number(params.index);
     const index = Number.isSafeInteger(parsedIndex) ? parsedIndex : -1;
-    const png = await publishing.renderCard(req.user.id, params.id, index);
+    const png = await publishing.renderCard(req.user.id, params.id, index, parsed.query?.revision);
     res.writeHead(200, {
       'Content-Type': 'image/png',
       'Content-Length': png.length,

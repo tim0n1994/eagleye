@@ -70,7 +70,7 @@ async function forPlatform(draft, platform, target) {
   }
   if (platform === 'x') {
     const posts = Array.isArray(draft.x) ? draft.x.map(post => post.ready_text)
-      : [target.text ?? clip(draft.wechat.summary || draft.wechat.title, 125)];
+      : [target.text ?? publishing.defaultXPost(draft.wechat)];
     if (!posts.length || posts.length > 16 || posts.some(text => typeof text !== 'string' || !text.trim() || !parseTweet(text.trim()).valid)) {
       throw fail(422, 'X 正文为空或超过平台长度。请在草稿中修改串帖，或在发布面板编辑单帖。');
     }

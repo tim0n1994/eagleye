@@ -3,7 +3,7 @@ import { getLanguage } from '../i18n.js';
 import { router } from '../router.js';
 import { publishingRequest as request } from '../publishing-editor.js';
 import { publishingTabs } from './publishing-tabs.js';
-import { createArxivPreview } from './arxiv-preview.js';
+import { createPublishingPreview } from './publishing-preview.js';
 import { createSocialPublishing } from './social-publishing.js';
 
 const words = (zh, en) => getLanguage() === 'zh' ? zh : en;
@@ -45,19 +45,13 @@ export async function renderArxivEditorial() {
     <p class="pub-notice" data-arv-status aria-live="polite">正在读取期次…</p>
     <div class="pub-layout"><aside class="pub-sidebar" data-arv-candidates></aside><article class="pub-main pub-panel" data-arv-draft hidden></article></div>
     <dialog class="arv-dialog" data-arv-dialog><div class="arv-dialog-content"></div><form method="dialog"><button>关闭</button></form></dialog>
-    <dialog class="arv-dialog arv-release-preview" data-arv-preview aria-labelledby="arv-release-title">
-      <header class="arv-release-header">
-        <h3 id="arv-release-title">预览发布效果</h3><form method="dialog"><button autofocus>关闭</button></form>
-      </header>
-      <div data-preview-content></div>
-    </dialog>
   </section>`;
   const root = main.firstElementChild;
   const $ = selector => root.querySelector(selector);
   const dialog = $('[data-arv-dialog]');
   const controller = new AbortController();
   const { signal } = controller;
-  const openPreview = createArxivPreview($('[data-arv-preview]'), signal);
+  const openPreview = createPublishingPreview(root, signal);
   const openSocial = createSocialPublishing(root, signal);
   $('[data-social-manage]').addEventListener('click', () => void openSocial(), { signal });
   let state;
@@ -108,7 +102,10 @@ export async function renderArxivEditorial() {
             <a href="${a(arxivLink(id))}" target="_blank" rel="noopener noreferrer">打开论文 ↗</a>
             ${field('我的批注', 'note:' + id, state.notes[id], 1000, 3)}
           </details></article>`;
-      }).join('') : '<p class="pub-empty">本期候选尚未生成。</p>'}
+      }).join('') : `<p class="pub-empty">${state.candidates_prepared
+        ? '本期没有符合条件的新论文。'
+        : '本期候选尚未生成。'}</p>
+        ${state.dates.some(date => date !== state.date) ? '<button type="button" data-arv-action="latest">打开最近有内容的一期</button>' : ''}`}
       ${state.candidates.length > 4 ? `<button type="button" class="arv-more" data-arv-action="more">${showAll ? '收起候选' : '查看全部 ' + state.candidates.length + ' 篇'}</button>` : ''}
       ${field('这期我想怎么讲', 'angle', state.angle, 2000, 3)}
       <div class="pub-generate">
@@ -183,7 +180,8 @@ export async function renderArxivEditorial() {
     block.hidden = false;
     const draft = state.draft;
     if (!draft) {
-      block.innerHTML = '<div class="pub-empty"><h3>本期还没有后台草稿</h3><p>可以先核对候选与摘要，选好论文后生成一版。</p></div>';
+      block.innerHTML = `<div class="pub-empty"><h3>本期还没有后台草稿</h3>
+        <p>${state.candidates.length ? '可以先核对候选与摘要，选好论文后生成一版。' : '可以从期次菜单打开最近有内容的一期。'}</p></div>`;
       return;
     }
     block.innerHTML = `<header class="pub-draft-heading"><div><span class="pub-kicker">待审稿 · 工程师读论文</span>
@@ -290,7 +288,10 @@ export async function renderArxivEditorial() {
     } else if (state.job) {
       status(state.job + '，可以继续核对和编辑已有稿件。');
     } else {
-      status(state.release_message || (state.date === state.today ? '' : '显示最近可用或所选期次 · ' + state.date));
+      const summary = state.fallback_from
+        ? `${state.fallback_from} 暂无候选和成稿，已打开最近有内容的一期 · ${state.date}`
+        : state.date === state.today ? '' : '显示期次 · ' + state.date;
+      status(state.release_message || summary);
     }
   }
 
@@ -348,8 +349,14 @@ export async function renderArxivEditorial() {
     const { date, draft } = state;
     const params = { date, draft: draft.id, revision: draft.revision };
     const media = (path, options) => '/api/publishing' + query(path, { ...params, ...options });
+    const linked = new Set();
+    const xPosts = draft.x.map(post => {
+      const paper = linked.has(post.link_id) ? null : draft.papers.find(item => item.id === post.link_id);
+      if (paper) linked.add(paper.id);
+      return { text: post.text, url: paper ? arxivLink(paper.version || paper.id) : '' };
+    });
     return {
-      date, draft, paperUrl: arxivLink,
+      date, author: words('论文笔记', 'Paper Notes'), note: draft.xiaohongshu, xPosts,
       xCover: (draft.images.x || defaultImage('x')) === 'none' ? '' : media('/image', { slot: 'x', v: uploadedAt }),
       cardUrl: index => media('/render', { format: 'card', index }),
       wechatUrl: media('/render', { format: 'wechat' }),
@@ -481,6 +488,18 @@ export async function renderArxivEditorial() {
     }
     void run(async () => {
       if (action === 'save') { await save(); status('修改已保存。'); }
+      if (action === 'latest') {
+        await save();
+        showAll = false;
+        opened.clear();
+        await load();
+        if (!signal.aborted) {
+          const url = new URL(location.href);
+          url.searchParams.delete('date');
+          url.searchParams.delete('draft');
+          history.replaceState(history.state, '', url);
+        }
+      }
       if (action === 'generate') await generateEdition();
       if (action === 'generate-release') await openSocial({ generate: generateEdition, sourceCount: state.selection.length, paperStyle: true });
       if (action === 'download') {
