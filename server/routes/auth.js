@@ -8,6 +8,7 @@
 
 const auth = require('../services/auth');
 const billing = require('../services/billing');
+const { isBloomTaxonMember } = require('./bloomtaxon');
 const { getDB } = require('../db/connection');
 const { resetAuthAttempts } = require('../services/rate-limit');
 const { sendJSON, sendError, readBody, authThrottled } = require('./_shared');
@@ -202,8 +203,10 @@ function register(routes) {
   // GET /api/auth/me — current user info
   routes['/api/auth/me'] = (req, res, _parsed) => {
     const user = auth.getSessionUser(req);
+    res.setHeader('Cache-Control', 'private, no-store');
     if (!user) return sendJSON(res, 200, { user: null });
-    sendJSON(res, 200, { user: {...user, billing:billing.status(user)} });
+    sendJSON(res, 200, { user: {...user, billing:billing.status(user),
+      ...(isBloomTaxonMember(user) ? { bloomtaxon_access: true } : {})} });
   };
 
   // ─── Admin Routes ─────────────────────────────────────────────────────
