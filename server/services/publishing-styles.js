@@ -101,7 +101,7 @@ function materialForPlanning(sources) {
   });
 }
 
-async function planStyleDraft(provider, guide, materials, { angle = '', signal, timeoutMs = 40000 } = {}) {
+async function planStyleDraft(provider, guide, materials, { angle = '', signal, timeoutMs = 40000, onError } = {}) {
   if (guide.trace.id === DEFAULT_STYLE) return null;
   const groundLead = guide.trace.id === 'funeralai-observer';
   const prompt = [
@@ -110,11 +110,11 @@ async function planStyleDraft(provider, guide, materials, { angle = '', signal, 
     '把首篇素材视为作者选择的主稿。选一个在材料上站得住的切入口，写出哪条材料放首段及理由，后面最能改变读者理解的两三步，哪条不必写，以及最关键的未知或限制。不能舍去会改变判断的基线、测试范围或版本。把作者给出的想法和来源结论分开。勿给作者添经历。',
     '选点要落实到材料的 id。开头要写一个能从材料核对的动作、结果或反差，不能只写领域、抽象问题或标题。',
     groundLead ? 'lead_quote 从 lead_id 的 evidence 逐字摘一小段（最多 420 字），保留动作、数字或适用条件，不能跨过省略标记。lead 说明值得追问的地方。把原文说的事实和你想追问的事分开。' : '',
-    '只返回 {"lead_id":"","lead":"",' + (groundLead ? '"lead_quote":"",' : '') + '"moves":[{"source_ids":[""],"purpose":""}],"omit":"","uncertainty":""}。',
+    '只返回一个 JSON 对象：{"lead_id":"","lead":"",' + (groundLead ? '"lead_quote":"",' : '') + '"moves":[{"source_ids":[""],"purpose":""}],"omit":"","uncertainty":""}。',
     JSON.stringify({ angle, materials }),
   ].join('\n');
   try {
-    const { data } = await callWithMetadata(provider, prompt, { task: 'general', json: true,
+    const { data } = await callWithMetadata(provider, prompt, { task: 'general', json: true, jsonObject: true,
       temperature: 0.25, maxTokens: 1600, timeoutMs, signal });
     const known = new Set(materials.map(item => item.id));
     const sentence = value => typeof value === 'string' ? value.trim().slice(0, 220) : '';
@@ -132,6 +132,7 @@ async function planStyleDraft(provider, guide, materials, { angle = '', signal, 
       moves, omit: sentence(data.omit), uncertainty: sentence(data.uncertainty) };
   } catch (error) {
     if (signal?.aborted) throw error;
+    onError?.(error);
     return null;
   }
 }
