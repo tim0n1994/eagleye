@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-const { getProvider } = require('./llm-provider');
+const { getResearchProvider } = require('./llm-provider');
 const { callWithMetadata } = require('./llm-shared');
 const { beijingDay } = require('./bloomtaxon-edition');
 const { normalize } = require('./bloomtaxon-research-sources');
@@ -37,39 +37,32 @@ function safeQuery(value) {
     && !/\bbloomtaxon\b|\bkira\b/i.test(query) ? query : '';
 }
 
-async function structured(prompt, { maxTokens = 5100, timeoutMs = 95_000 } = {}) {
-  const provider = getProvider('general');
+async function structured(prompt) {
+  const provider = getResearchProvider();
+  const timeoutMs = 72_000;
   if (!provider) throw new Error('model_unavailable');
   const { data } = await callWithMetadata(provider, prompt, {
-    json:true, temperature:0.2, maxTokens, timeoutMs, signal:AbortSignal.timeout(timeoutMs + 4000),
+    json:true, temperature:0.15, maxTokens:2400, timeoutMs, signal:AbortSignal.timeout(timeoutMs + 4000),
   });
   return data;
 }
 
-async function selectAgenda(previous) {
-  try {
-    const result = await structured('/no_think\n' + MANDATE
-      + '\nPropose an independent research agenda. Pick a concrete research question for each lane.'
-      + ' Keep at least two queries in Chinese and two in English. Use generic public keywords, not project names, identities, URLs,'
-      + ' private facts, or detailed project plans. One question should test a counter-hypothesis from prior findings.'
-      + ' Queries should be short, generally three to five concepts, to work across public news indexes.'
-      + ' If the previous research already answered one question, advance it to eligibility, adoption, defensibility, access or a different partner.'
-      + ' Return JSON {"plan":[{"lane":"pilot|funding|competitor|partner|research","query":"public search keywords","reason":"short English sentence"}]}.'
-      + '\nPrevious findings and open questions, for context only: '
-      + JSON.stringify({ findings:(previous?.findings || []).slice(0, 5).map(({title,gap,followup}) => ({title,gap,followup})),
-        unverified_leads:(previous?.leads || []).slice(0,4).map(({title,publisher}) => ({title,publisher})) }),
-    { maxTokens:6200, timeoutMs:84_000 });
-    if (!Array.isArray(result?.plan)) throw new Error('invalid_plan');
-    const agenda = result.plan.filter(item => item && LANES.has(item.lane) && safeQuery(item.query) && english(item.reason, 220));
-    const byLane = new Map(agenda.map(item => [item.lane, item]));
-    if (byLane.size < 3) throw new Error('incomplete_plan');
-    const plan = DEFAULT_PLAN.map(item => byLane.get(item.lane) || item);
-    const chinese = plan.filter(item => /\p{Script=Han}/u.test(item.query)).length;
-    if (chinese < 2 || chinese > 3) throw new Error('unbalanced_plan');
-    return { plan:plan.map(({lane,query,reason}) => ({lane,query:safeQuery(query),reason:english(reason,220)})), planner:'model' };
-  } catch {
-    return { plan:DEFAULT_PLAN, planner:'fallback' };
+function selectAgenda(previous) {
+  const queries = new Map();
+  for (const item of previous?.findings || []) {
+    const query = safeQuery(item.followup);
+    if (!query || item.priority === 'benchmark' || queries.has(item.lane)) continue;
+    queries.set(item.lane, query);
   }
+  return {
+    plan: DEFAULT_PLAN.map(item => {
+      const query = queries.get(item.lane);
+      const requiredLanguage = /\p{Script=Han}/u.test(item.query);
+      return query && /\p{Script=Han}/u.test(query) === requiredLanguage
+        ? { ...item, query, reason:'Test the last finding’s open question against first-party evidence.' } : item;
+    }),
+    planner: queries.size ? 'evidence' : 'mandate',
+  };
 }
 
 function contains(text, quote) {
@@ -126,6 +119,7 @@ async function assess(docs, plan, previous, day, lens) {
     + '"freshness":"standing|development|past_example","title":"...","facts":"...","impact":"...","next":"...","gap":"...",'
     + '"followup":"public keywords, no URL or private data","evidence":[{"source":0,"quote":"exact excerpt"}]}]}.'
     + ' Reserve act for a clear next move given the known constraints. Drop generic advice. Use the previous finding only as a question to investigate.'
+    + ' Followup must be a short generic web query. Use Chinese for Beijing pilots or partners and English for funding, competitors or research.'
     + '\n' + JSON.stringify({ day, plan:plan.map(({lane,query})=>({lane,query})),
       prior:previous?.findings?.map(item => item.title).slice(0, 5),
       sources:docs.map(({headline,body,published,label},source) => ({source,headline,body:body.slice(0,3050),published,label})) });
@@ -145,13 +139,21 @@ async function analyze(documents, plan, previous, day) {
   const batches = groups.flatMap(group => {
     const docs = group.lanes.flatMap(lane => documents.filter(doc=>doc.lane===lane && group.match(doc))
       .slice(0,lane===group.lanes[0]?3:1)).slice(0,4);
-    return docs.length ? [assess(docs, plan, previous, day, group.theme)] : [];
+    return docs.length ? [{docs,theme:group.theme}] : [];
   });
-  const results = await Promise.allSettled(batches);
+  const results = [];
+  for (let index = 0; index < batches.length; index += 2) {
+    results.push(...await Promise.allSettled(batches.slice(index,index+2)
+      .map(({docs,theme}) => assess(docs, plan, previous, day, theme))));
+  }
   const completed = results.filter(result=>result.status==='fulfilled');
   const cards = completed.flatMap(result=>result.value);
   return { findings:[...new Map(cards.map(card=>[card.title.toLowerCase(),card])).values()].slice(0,6),
-    succeeded:completed.length, batches:batches.length };
+    succeeded:completed.length, batches:batches.length,
+    errors:results.filter(result=>result.status==='rejected').map(({reason}) => {
+      const code=reason?.code || reason?.message;
+      return typeof code==='string' && /^[A-Z_]{3,32}$/.test(code) ? code : 'MODEL_ERROR';
+    }) };
 }
 
 function latest(db) {
@@ -185,22 +187,23 @@ async function runDaily(db, clock = Date.now) {
   const token = randomUUID();
   const lease = db.prepare('INSERT INTO bloomtaxon_ecosystem_runs(day,started_at,lease_token,lease_until,state) VALUES(?,?,?,?,?) '
     + "ON CONFLICT(day) DO UPDATE SET started_at=excluded.started_at,lease_token=excluded.lease_token,lease_until=excluded.lease_until,"
-    + "state='running',attempts=bloomtaxon_ecosystem_runs.attempts+1 WHERE bloomtaxon_ecosystem_runs.state!='ready' "
+    + "state='running',finished_at=NULL,attempts=bloomtaxon_ecosystem_runs.attempts+1 WHERE bloomtaxon_ecosystem_runs.state!='ready' "
     + 'AND bloomtaxon_ecosystem_runs.lease_until<=? AND bloomtaxon_ecosystem_runs.retry_at<=? AND bloomtaxon_ecosystem_runs.attempts<4 RETURNING day')
     .get(day,now,token,now+5*MINUTE,'running',now,now);
   if (!lease) return;
-  const agenda = await selectAgenda(previous.supported || previous.report);
+  const agenda = selectAgenda(previous.supported || previous.report);
   let collection = { coverage:{ queries:agenda.plan.length, searches:0, source_reads:0, readable:0, sources:[], unavailable:[] },
     documents:[], leads:[] };
   let findings = [];
   let modelAvailable = false;
   let batches = 0;
   let succeeded = 0;
+  let errors = [];
   try {
     collection = await collect(agenda.plan);
     if (collection.documents.length) {
       const analysis = await analyze(collection.documents, agenda.plan, previous.supported || previous.report, day);
-      ({findings,batches,succeeded}=analysis);
+      ({findings,batches,succeeded,errors}=analysis);
       modelAvailable = succeeded>0;
     }
   } catch {
@@ -209,7 +212,7 @@ async function runDaily(db, clock = Date.now) {
   const state = !collection.documents.length ? 'unavailable'
     : !modelAvailable || succeeded<batches || !collection.coverage.searches || !findings.length ? 'partial' : 'ready';
   const report = { day, ...agenda, coverage:collection.coverage, findings,
-    leads:collection.leads, model_available:modelAvailable, model_batches:{succeeded,total:batches} };
+    leads:collection.leads, model_available:modelAvailable, model_batches:{succeeded,total:batches,errors} };
   return db.transaction(() => {
     const finished = clock();
     const result = db.prepare('UPDATE bloomtaxon_ecosystem_runs SET finished_at=?,lease_token=NULL,lease_until=0,retry_at=?,state=?,'
