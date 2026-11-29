@@ -89,6 +89,13 @@ function registerSocialRoutes(routes) {
     return data;
   };
   routes['/api/publishing/social'] = socialRoute(['GET'], async (req, res) => sendJSON(res, 200, social.overview(req.user.id)));
+  routes['/api/publishing/browser-draft'] = socialRoute(['POST'], async (req, res) => {
+    const result = await require('../services/browser-publishing').materials(req.user.id, await payload(req, 7000));
+    const json = JSON.stringify(result);
+    if (Buffer.byteLength(json) > 24 * 1024 * 1024) throw httpError(413, '配图包超过 24 MB，可换小图后重试。');
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+    res.end(json);
+  });
   routes['/api/publishing/social/accounts'] = socialRoute(['POST'], async (req, res) => {
     const body = await payload(req, 5000);
     if (body.disconnect_buffer === true) {

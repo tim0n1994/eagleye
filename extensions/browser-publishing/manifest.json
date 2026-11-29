@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Eagleye 浏览器填稿",
+  "version": "1.0.0",
+  "description": "将 Eagleye 稿件填入你已登录的发布编辑器，由你确认发布。",
+  "minimum_chrome_version": "116",
+  "permissions": ["scripting"],
+  "host_permissions": [
+    "https://x.com/*",
+    "https://www.linkedin.com/*",
+    "https://creator.xiaohongshu.com/*",
+    "https://mp.weixin.qq.com/*"
+  ],
+  "background": { "service_worker": "worker.js" },
+  "content_scripts": [{
+    "matches": ["https://eagleye.udify.fun/*"],
+    "js": ["bridge.js"],
+    "run_at": "document_start"
+  }]
+}

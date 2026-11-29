@@ -60,7 +60,7 @@ function mimeType(ext) {
 // downloadable without auth, so static serving is restricted to the asset
 // surface index.html actually references. Add a path here to make it public.
 const PUBLIC_DIRS = ['/css/', '/js/', '/icons/'];
-const PUBLIC_FILES = new Set(['/index.html', '/privacy.html', '/manifest.json', '/sw.js', '/favicon.ico']);
+const PUBLIC_FILES = new Set(['/index.html', '/privacy.html', '/browser-publishing.html', '/manifest.json', '/sw.js', '/favicon.ico']);
 
 function isPublicAsset(p) {
   return PUBLIC_FILES.has(p) || PUBLIC_DIRS.some((dir) => p.startsWith(dir));
@@ -642,6 +642,13 @@ async function handleRequest(req, res) {
     // document for private-file probes such as /.env or /.git/config.
     if (pathname.split('/').some(segment => segment.startsWith('.'))) {
       return sendError(res, 404, 'Not Found');
+    }
+
+    if (pathname === '/browser-publishing.zip' && ['GET', 'HEAD'].includes(req.method)) {
+      const bundle = await require('./server/services/browser-publishing').extensionZip();
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="Eagleye-Browser-Publishing.zip"',
+        'Content-Length': bundle.length, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(req.method === 'HEAD' ? undefined : bundle);
     }
 
     // --- Serve HTML pages for SPA routing ---

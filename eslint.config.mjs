@@ -26,6 +26,10 @@ export default [
       "curly": ["warn", "multi-line"],
     },
   },
+  {
+    files: ["extensions/browser-publishing/*.js"],
+    languageOptions: { sourceType: "script", globals: { ...globals.browser } },
+  },
   // Server-side CommonJS files (server + operational scripts)
   {
     files: ["server.js", "server/**/*.js", "server/**/*.cjs", "scripts/**/*.js", "sw.js", "mcp/**/*.js"],

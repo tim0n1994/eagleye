@@ -13,6 +13,29 @@ const bufferSettings = 'https://publish.buffer.com/settings/api';
 const bufferChannels = 'https://publish.buffer.com/settings/channels';
 const wechatConsole = 'https://mp.weixin.qq.com/';
 const bilibiliConsole = 'https://member.bilibili.com/platform/upload-manager/article';
+const browserPlatforms = ['x', 'linkedin', 'xiaohongshu', 'wechat'];
+
+function browserExtension(action, draft, timeout) {
+  return new Promise((resolve, reject) => {
+    const id = crypto.randomUUID();
+    function finish(result) {
+      window.removeEventListener('message', receive);
+      clearTimeout(timer);
+      if (result?.error) reject(new Error(result.error));
+      else resolve(result);
+    }
+    function receive(event) {
+      if (event.source !== window || event.origin !== location.origin || event.data?.channel !== 'eagleye:browser-publishing:reply' ||
+          event.data.id !== id) return;
+      finish(event.data.result);
+    }
+    const timer = setTimeout(() => finish({ error: action === 'ping'
+      ? '请先安装 Eagleye 浏览器填稿扩展。安装后刷新本页，再点一次。'
+      : '请查看刚打开的平台标签页。若需要登录，登录后返回 Eagleye 重试。' }), timeout);
+    window.addEventListener('message', receive);
+    window.postMessage({ channel: 'eagleye:browser-publishing:request', id, action, draft }, location.origin);
+  });
+}
 
 function platformName(row) {
   return row.provider === 'buffer' ? names[row.platform] + ' · Buffer' : names[row.platform];
@@ -127,6 +150,12 @@ export function createSocialPublishing(root, signal) {
     const styles = voiceConfig?.style_presets || [];
     const presets = styles.map(item => `<option value="${a(item.id)}" ${item.id === current.stylePreset ? 'selected' : ''}>${h(item.label.zh)}</option>`).join('');
     return `<section><h4>${generate ? '生成并发布' : '发布当前稿件'}</h4>${draft ? `<p>${h(draft.wechat.title)}</p>` : ''}
+      ${source ? `<div class="pub-browser-fill">
+        <h5>用浏览器填稿</h5>
+        <p class="pub-muted">用当前浏览器登录的平台账号填入文字和配图，随后在平台编辑器核对并确认发布。</p>
+        <div class="pub-actions">${browserPlatforms.map(platform => `<button type="button" data-browser-platform="${platform}">${names[platform]}</button>`).join('')}</div>
+        <p><a href="/browser-publishing.html" target="_blank" rel="noopener">安装扩展与使用说明</a></p>
+      </div><h5>已连接渠道 · 立即或定时提交</h5>` : ''}
       <form data-publish>
         ${generate ? `<p>1. 素材 · 已选 ${Number(current.sourceCount) || 0} 条，关闭可回去调整</p>
           <label class="pub-field"><span>2. 写作风格</span><select name="style_preset">
@@ -332,6 +361,20 @@ export function createSocialPublishing(root, signal) {
   dialog.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
+    if (button.dataset.browserPlatform && current?.source) {
+      const { source } = current;
+      const platform = button.dataset.browserPlatform;
+      void run(async () => {
+        const status = await browserExtension('ping', undefined, 1800);
+        if (!status?.version) throw new Error('请更新 Eagleye 浏览器填稿扩展后重试。');
+        notify('正在准备当前版图文。平台编辑器打开后，可在该标签页查看。');
+        const draft = await publishingRequest('/browser-draft', { method: 'POST', signal, body: { source, platform } });
+        const result = await browserExtension('fill', draft, 210000);
+        if (!result?.filled) throw new Error('请到刚打开的编辑器核对稿件。');
+        notify('图文已填入' + names[platform] + '。请在平台核对预览和发布选项，再由你确认发布。');
+      });
+      return;
+    }
     if (button.dataset.operation === 'share-note') {
       void run(() => shareNote(button.dataset.delivery));
       return;

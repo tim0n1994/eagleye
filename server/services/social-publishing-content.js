@@ -115,4 +115,4 @@ async function forPlatform(draft, platform, target) {
   return { title, hash, caption: xiaohongshuCaption(draft.xiaohongshu), bundle: result.body.toString('base64') };
 }
 
-module.exports = { loadSnapshot, forPlatform };
+module.exports = { loadSnapshot, forPlatform, findImage };

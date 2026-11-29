@@ -277,3 +277,14 @@
 .pub-social-dialog [hidden] {
   display: none;
 }
+
+.pub-browser-fill {
+  margin-block: .85rem;
+  padding: .85rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--bg-side);
+}
+
+.pub-social-dialog h5 { margin: 0 0 .35rem; font-size: .94rem; }
+.pub-browser-fill p { margin-block: .35rem; }

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Eagleye 浏览器填稿</title>
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <style>
+    body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-sans); line-height: 1.75; }
+    main { max-width: 44rem; margin: auto; padding: 2rem 1.25rem 4rem; }
+    h1 { font-size: clamp(1.8rem, 5vw, 2.4rem); line-height: 1.25; }
+    h2 { margin-top: 1.9rem; font-size: 1.2rem; }
+    ul, ol { padding-inline-start: 1.4rem; }
+    li + li { margin-top: .45rem; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    .download { display: inline-block; padding: .55rem .9rem; border-radius: var(--radius); background: var(--accent); color: var(--color-accent-ink); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="/publishing">返回 Eagleye 创作</a>
+    <h1>浏览器填稿</h1>
+    <p>在自己的 Chrome 或 Edge 里把 Eagleye 稿件填入 X、LinkedIn、小红书或公众号，预览后自行确认发布。</p>
+    <p><a class="download" href="/browser-publishing.zip" download>下载 Eagleye 浏览器填稿扩展</a></p>
+
+    <h2>首次安装</h2>
+    <ol>
+      <li>下载并解压。保留解压后的文件夹。</li>
+      <li>打开浏览器的扩展管理页。Chrome 是 <code>chrome://extensions</code>，Edge 是 <code>edge://extensions</code>。</li>
+      <li>开启「开发者模式」，点「加载已解压的扩展」，选择含有 <code>manifest.json</code> 的 <strong>Eagleye Browser Publishing</strong> 文件夹。</li>
+      <li>刷新已打开的 Eagleye 页面。在同一个浏览器个人资料下登录要使用的平台账号。</li>
+    </ol>
+
+    <h2>把稿件交给平台</h2>
+    <ol>
+      <li>在「个人创作」或「每日 arXiv 精选」准备并保存一份有配图的稿件。</li>
+      <li>点「发布当前稿件」，在「用浏览器填稿」下面选平台。扩展打开发布页并填入本次稿件。</li>
+      <li>核对文字、配图、账号和编辑器的发布选项。平台提供定时发布时，可以在此设置时间。最后在平台内确认发布。</li>
+    </ol>
+    <ul>
+      <li>公众号后台如果停在首页，请进入空白的「新建图文」编辑器，再回 Eagleye 点一次。填好正文后在公众号后台检查摘要和封面。</li>
+      <li>如果平台要求登录或页面还在加载，完成后可回 Eagleye 重试。若新页面已有未发布内容，请先处理该内容或新开空白稿。</li>
+    </ul>
+
+    <h2>登录与数据</h2>
+    <p>扩展在用户点击后把当前版稿件交给本地发布编辑器。平台登录凭据留在浏览器中。扩展通过页面的编辑与上传控件填稿，由你决定是否发布。<a href="/privacy">Eagleye 隐私政策</a></p>
+  </main>
+</body>
+</html>
