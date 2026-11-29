@@ -42,7 +42,8 @@ async function structured(prompt) {
   const timeoutMs = 122_000;
   if (!provider) throw new Error('model_unavailable');
   const { data } = await callWithMetadata(provider, prompt, {
-    json:true, temperature:0.15, maxTokens:8400, timeoutMs, signal:AbortSignal.timeout(timeoutMs + 4000),
+    json:true, jsonObject:true, acceptCompleteJson:true, reasoningEffort:'low',
+    temperature:0.15, maxTokens:8400, timeoutMs, signal:AbortSignal.timeout(timeoutMs + 4000),
   });
   return data;
 }
@@ -196,7 +197,7 @@ async function runDaily(db, clock = Date.now) {
   const lease = db.prepare('INSERT INTO bloomtaxon_ecosystem_runs(day,started_at,lease_token,lease_until,state) VALUES(?,?,?,?,?) '
     + "ON CONFLICT(day) DO UPDATE SET started_at=excluded.started_at,lease_token=excluded.lease_token,lease_until=excluded.lease_until,"
     + "state='running',finished_at=NULL,attempts=bloomtaxon_ecosystem_runs.attempts+1 WHERE bloomtaxon_ecosystem_runs.state!='ready' "
-    + 'AND bloomtaxon_ecosystem_runs.lease_until<=? AND bloomtaxon_ecosystem_runs.retry_at<=? AND bloomtaxon_ecosystem_runs.attempts<4 RETURNING day')
+    + 'AND bloomtaxon_ecosystem_runs.lease_until<=? AND bloomtaxon_ecosystem_runs.retry_at<=? AND bloomtaxon_ecosystem_runs.attempts<5 RETURNING day')
     .get(day,now,token,now+5*MINUTE,'running',now,now);
   if (!lease) return;
   const agenda = selectAgenda(previous.supported || previous.report);
