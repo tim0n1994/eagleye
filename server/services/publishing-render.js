@@ -554,13 +554,17 @@ function cardImageCredits(draft) {
   return lines;
 }
 
+function xiaohongshuCaption(note) {
+  const tags = (note.tags || []).map(tag => `#${String(tag).replace(/^#+/, '')}`).join(' ');
+  return [note.caption, tags].filter(Boolean).join('\n\n');
+}
+
 async function writeXiaohongshuFolder(draft, zip) {
   const cards = draft.xiaohongshu?.cards || [];
   if (!cards.length || cards.length > 6) fail('小红书图文需要1至6张图卡。', 400);
   // Sequential rendering bounds native memory; renderAsync keeps the API free.
   for (let index = 0; index < cards.length; index++) zip.file(`${String(index + 1).padStart(2, '0')}.png`, await renderCard(draft, index));
-  const tags = (draft.xiaohongshu.tags || []).map(tag => `#${String(tag).replace(/^#+/, '')}`).join(' ');
-  let captionContent = `${draft.xiaohongshu.title}\n\n${draft.xiaohongshu.caption}\n\n${tags}\n\n来源与延伸阅读\n\n${sourceText(draft)}\n`;
+  let captionContent = `${draft.xiaohongshu.title}\n\n${xiaohongshuCaption(draft.xiaohongshu)}\n\n来源与延伸阅读\n\n${sourceText(draft)}\n`;
   const imageCredits = cardImageCredits(draft);
   if (imageCredits.length) captionContent += `\n图片说明\n\n${imageCredits.join('\n')}\n`;
   zip.file('caption.txt', captionContent);
@@ -594,4 +598,4 @@ async function exportDraft(draft, format) {
   return { body: await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } }), contentType: 'application/zip', filename: `${base}-${label}.zip` };
 }
 
-module.exports = { renderWechat, renderCard, renderEditorialCover, exportDraft };
+module.exports = { renderWechat, renderCard, renderEditorialCover, exportDraft, xiaohongshuCaption };

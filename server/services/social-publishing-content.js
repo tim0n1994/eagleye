@@ -87,8 +87,9 @@ async function forPlatform(draft, platform, target) {
     images: draft.images.filter(item => draft.xiaohongshu.cards.some(card => card.image_id === item.id)).map(item => item.data_uri),
     sources: draft.sources.map(({ id, title, url }) => ({ id, title, url })),
   })).digest('hex');
-  const result = await require('./publishing-render').exportDraft(draft, 'xiaohongshu-zip');
-  return { title, hash, bundle: result.body.toString('base64') };
+  const { exportDraft, xiaohongshuCaption } = require('./publishing-render');
+  const result = await exportDraft(draft, 'xiaohongshu-zip');
+  return { title, hash, caption: xiaohongshuCaption(draft.xiaohongshu), bundle: result.body.toString('base64') };
 }
 
 module.exports = { loadSnapshot, forPlatform };

@@ -69,14 +69,13 @@
 
 ## 自助绑定与发布
 
-创作页的「发布与账号」按 Eagleye 登录身份管理。用户可自行填写各自的开发凭据，账号、凭据和回执按用户隔离。个人创作稿可提交公众号、小红书及编辑后的 X 单帖。每日 arXiv 精选沿用管理员入口，可提交已编辑的 X 串帖。
+「个人创作」「每日 arXiv 精选」与「发布与账号」向已验证邮箱的 Eagleye 用户开放。稿件、连接凭据和发布回执按用户隔离。
 
-- 公众号使用后台的 AppID 和 AppSecret。服务器出口 IP 需要加入该号的白名单。绑定时验证令牌，实际草稿和正式发布权限由微信按公众号授予。可以先选择「仅存公众号草稿箱」。正式提交发布后会查询平台结果并保存文章链接。第一张正文配图作为封面，图片通过微信素材接口上传。这条流程使用微信「发布草稿」能力，群发通知属于微信的另一项能力。
-- 用免费 Buffer 账号连接 X 频道，然后在「发布与账号 → 连接 X · Buffer 免费版」填入本人的 Personal Access Key。Key 需要读取账号、读取帖子和发布帖子。管理员也可在 Buffer 登记共用的 OAuth App Client，给用户提供「通过 Buffer 授权」入口。每个人分别授权自己的 Buffer 账号。
-- 「个人创作」「每日 arXiv 精选」与「发布与账号」对已登录且邮箱已验证的用户开放。个人修改和配图按 Eagleye 账号保存。选材后可点「生成并发布」，也可先生成，审稿后点「发布当前稿件」。选择带有「X · Buffer」标记的频道发 X。时间留空立即提交，填写时间则按操作设备所用的时区排程。排程在 Eagleye 保存，到时才把这一版图文提交给 Buffer。发布记录区分 Buffer 受理和 X 发布确认。
-- 小红书普通账号走图文交接。Eagleye 保存当次稿件并提供图文包与创作服务平台入口。本人发布后，可把真实笔记链接录入发布记录。公开 OAuth 接口当前提供 `basic_info`，没有开放普通账号的服务端发帖权限。拥有正式合作接口时，按该接口授权范围单独接入。
+1. **X** 在「连接 X · Buffer 免费版」点「通过 Buffer 授权」，使用本人的 Buffer 账号。如果还没有 X 频道，点「打开 Buffer 连接 X」，以准备发帖的 X 账号登录和确认，返回 Eagleye 点「同步 X 频道」。已有频道会随授权一起同步。站点启用了共用 OAuth 时，日常用户可直接授权。未启用共用 OAuth 的部署可使用个人 Buffer API Key。
+2. **微信公众号** 在微信公众平台的「设置与开发」找到公众号 AppID、AppSecret 和 IP 白名单。只需填写 AppID 和 AppSecret，备注名可选。如果收到 `40164`，把微信返回的 Eagleye 出口 IP 加入白名单后重新验证。连接后可以再次验证草稿箱查询和已发布列表查询。首次可存入草稿箱核对排版，之后具备发布接口权限的账号可以直接提交。若微信允许存草稿但拒绝发表，发布记录会保留草稿，并提供公众号后台入口。
+3. **小红书** 填本人账号的昵称或备注，选择该发布目标生成图文。到「发布记录」复制标题、正文和话题，下载有编号的图卡，打开官方创作服务平台，用本人账号上传并确认。发完可回填笔记链接。小红书开放平台的 `write_notes` 目前仍在规划，分享开放平台也暂停新接入。
 
-在草稿上点「发布当前稿件」并勾选账号。任务保存提交时的稿件及图片，公众号和 X 可立即提交或设定时间。工作台支持查看回执、取消待处理任务，或对明确失败的任务重试。撤回公众号草稿、公众号文章或 X 帖子需要显式确认。遇到平台写入结果未知时，先在平台后台检查，再决定如何处理；系统会保留已有回执并停止自动补发。
+选材后可点「生成并发布」，也可先生成，审稿后点「发布当前稿件」。确认前勾选自己的目标账号。公众号和 X 可以立即提交或定时提交，时间按使用设备的时区解释。发布记录区分平台受理、正式发布、草稿箱与图文交接。遇到平台写入结果未知时，先在平台后台核对已有回执。
 
 部署时应用 `061_social_publishing.sql` 与 `062_publishing_buffer.sql`，在服务器的私有配置中设置 `EAGLEYE_PUBLISHING_CREDENTIAL_KEY`（首次用 `openssl rand -base64 32` 生成，备份并长期保留）与 `EAGLEYE_PUBLISHING_PUBLIC_URL`（网站 HTTPS origin）。用户凭据以所有者绑定的 AES-256-GCM 密文存储。
 
@@ -85,5 +84,5 @@ Buffer OAuth 可选配置为 `EAGLEYE_PUBLISHING_BUFFER_CLIENT_ID` 与 `EAGLEYE_
 官方参考
 
 - [微信草稿箱](https://developers.weixin.qq.com/doc/subscription/api/draftbox/draftmanage/api_draft_add.html) · [微信发布](https://developers.weixin.qq.com/doc/service/api/public/api_freepublish_submit.html)
-- [X OAuth 2.0](https://docs.x.com/fundamentals/authentication/oauth-2-0/user-access-token) · [X 发帖](https://docs.x.com/x-api/posts/create-post) · [X 媒体上传](https://docs.x.com/x-api/media/upload-media)
-- [小红书开放平台](https://openaccount.xiaohongshu.com/docs/quick-start) · [小红书分享开放平台](https://agora.xiaohongshu.com/)
+- [Buffer 连接 X](https://support.buffer.com/en-us/articles/using-xtwitter-with-buffer-nA84XnWtuU)
+- [小红书开放平台授权范围](https://openaccount.xiaohongshu.com/docs/scope) · [小红书分享开放平台](https://agora.xiaohongshu.com/)

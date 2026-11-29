@@ -91,11 +91,22 @@ function registerSocialRoutes(routes) {
   routes['/api/publishing/social'] = socialRoute(['GET'], async (req, res) => sendJSON(res, 200, social.overview(req.user.id)));
   routes['/api/publishing/social/accounts'] = socialRoute(['POST'], async (req, res) => {
     const body = await payload(req, 5000);
+    if (body.disconnect_buffer === true) {
+      social.forgetBuffer(req.user.id);
+      return sendJSON(res, 200, social.overview(req.user.id));
+    }
     if (body.disconnect_id) {
       social.disconnect(req.user.id, body.disconnect_id);
       return sendJSON(res, 200, social.overview(req.user.id));
     }
     return sendJSON(res, 200, { ...await social.connect(req.user.id, body), ...social.overview(req.user.id) });
+  });
+  routes['/api/publishing/social/accounts/check'] = socialRoute(['POST'], async (req, res) => {
+    const body = await payload(req, 5000);
+    if (body.platform === 'buffer') await social.syncBuffer(req.user.id);
+    else if (body.platform === 'wechat' && typeof body.account_id === 'string') await social.checkWechat(req.user.id, body.account_id);
+    else return sendError(res, 400, '请选择要验证的发布账号。');
+    return sendJSON(res, 200, social.overview(req.user.id));
   });
   // A top-level OAuth return has no SameSite=Strict session cookie. The
   // same-origin POST below carries that cookie and checks the original owner.
@@ -114,8 +125,11 @@ function registerSocialRoutes(routes) {
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: params.get('state'), code: params.get('code') }) });
         const result = await response.json();
         if (response.ok) {
-          const page = result.return_path === '/publishing/arxiv' ? result.return_path : '/publishing';
-          return location.replace(page + '?social=${provider === 'buffer' ? 'buffer-connected' : 'connected'}');
+          const destination = new URL(result.return_path || '/publishing', location.origin);
+          const page = destination.origin === location.origin && ['/publishing', '/publishing/arxiv'].includes(destination.pathname)
+            ? destination : new URL('/publishing', location.origin);
+          page.searchParams.set('social', '${provider === 'buffer' ? 'buffer-connected' : 'connected'}');
+          return location.replace(page.pathname + page.search);
         }
         throw new Error(response.status === 401 ? '请登录原来的 Eagleye 账号，再发起授权。' : result.error || '${label} 授权失败。');
       })().catch(error => { document.getElementById('status').textContent = error.message; });</script></html>`);
@@ -152,7 +166,8 @@ function registerSocialRoutes(routes) {
     return sendJSON(res, 200, social.action(req.user.id, body.id, body));
   });
   routes['/api/publishing/social/handoff'] = socialRoute(['GET'], async (req, res, { query }) => {
-    const file = social.handoff(req.user.id, query.id);
+    const file = await social.handoff(req.user.id, query.id, query.format);
+    if (query.format === 'text') return sendJSON(res, 200, file);
     res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="Eagleye-Xiaohongshu.zip"', 'X-Content-Type-Options': 'nosniff' });
     res.end(file);
   });

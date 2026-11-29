@@ -1,8 +1,26 @@
 const { createHash, randomBytes } = require('node:crypto');
+const { isIP } = require('node:net');
 
 const X_API = 'https://api.x.com';
 const WECHAT_API = 'https://api.weixin.qq.com';
 const X_SCOPES = ['tweet.read', 'tweet.write', 'users.read', 'media.write', 'offline.access'];
+const WECHAT_PERMISSION_ERRORS = new Set([48001, 50001]);
+
+function wechatPermissionDenied(error) {
+  return WECHAT_PERMISSION_ERRORS.has(error?.platformCode);
+}
+
+function wechatErrorReason(code, message) {
+  if (code === 40164) {
+    const ip = /\binvalid ip\s+([\da-f:.]+)/i.exec(String(message || ''))?.[1];
+    return ip && isIP(ip) ? `请将微信识别到的 Eagleye 出口 IP ${ip} 加入公众号的 IP 白名单，再验证。`
+      : '请将 Eagleye 服务端出口 IP 加入公众号的 IP 白名单，再验证。';
+  }
+  if (WECHAT_PERMISSION_ERRORS.has(code)) return '请在公众号后台检查对应接口权限。';
+  if ([40001, 40002, 40013, 40125, 42001].includes(code)) return '请确认 AppID 和 AppSecret 来自同一个公众号，并检查密钥是否已重置。';
+  if ([45009, 45011].includes(code)) return '公众号接口额度已达到上限。';
+  return '';
+}
 
 function fail(statusCode, message, extra) {
   return Object.assign(new Error(message), { statusCode, ...extra });
@@ -29,11 +47,9 @@ async function request(url, options = {}, { mutation = false, wechat = false } =
   if (!data || typeof data !== 'object') throw fail(502, '平台响应无法识别。', { ambiguous: mutation });
   if (wechat && data.errcode && Number(data.errcode) !== 0) {
     const code = Number(data.errcode);
-    const reason = code === 40164 ? '请将 Eagleye 服务端出口 IP 加入公众号 IP 白名单。'
-      : [48001, 50001].includes(code) ? '该公众号当前没有此接口权限。'
-        : [40001, 40002, 40013, 40125, 42001].includes(code) ? '请检查公众号开发凭据。'
-          : [45009, 45011].includes(code) ? '公众号接口额度已达到上限。' : '';
-    throw fail(502, `微信接口返回 ${Number.isSafeInteger(code) ? code : '错误'}。${reason}`, { ambiguous: mutation && code === -1 });
+    const reason = wechatErrorReason(code, data.errmsg);
+    throw fail(502, `微信接口返回 ${Number.isSafeInteger(code) ? code : '错误'}。${reason}`,
+      { ambiguous: mutation && code === -1, platformCode: code });
   }
   return data;
 }
@@ -92,7 +108,18 @@ async function wechatToken(credentials) {
 function wechatRequest(token, pathname, body, mutation = false) {
   const url = new URL(WECHAT_API + pathname);
   url.searchParams.set('access_token', token);
+  if (body === undefined) return request(url, { method: 'GET' }, { wechat: true });
   return request(url, { method: 'POST', ...(body instanceof FormData ? { body } : json(body)) }, { wechat: true, mutation });
+}
+
+async function wechatCapabilities(token) {
+  const [draft, publication] = await Promise.allSettled([
+    wechatRequest(token, '/cgi-bin/draft/count'),
+    wechatRequest(token, '/cgi-bin/freepublish/batchget', { offset: 0, count: 1, no_content: 1 }),
+  ]);
+  const result = probe => probe.status === 'fulfilled' && Number.isSafeInteger(probe.value.total_count) ? 'available'
+    : probe.status === 'rejected' && wechatPermissionDenied(probe.reason) ? 'restricted' : 'unknown';
+  return { draft: result(draft), publication: result(publication), checked_at: new Date().toISOString() };
 }
 
 function expectId(value) {
@@ -179,4 +206,5 @@ async function wechatStatus(token, receipt) {
   throw fail(502, '公众号未返回可识别的发布状态。');
 }
 
-module.exports = { fail, newXAuthorization, xToken, xIdentity, wechatToken, sendX, sendWechat, wechatStatus, xRequest, wechatRequest };
+module.exports = { fail, newXAuthorization, xToken, xIdentity, wechatToken, wechatCapabilities, wechatPermissionDenied,
+  sendX, sendWechat, wechatStatus, xRequest, wechatRequest };

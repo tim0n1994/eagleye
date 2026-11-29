@@ -99,8 +99,8 @@ async function connect(owner, body) {
     key();
     const appId = field(body.app_id, 64, '公众号 AppID');
     const appSecret = field(body.app_secret, 256, '公众号 AppSecret');
-    const label = field(body.label, 80, '账号名称');
-    const credentials = await platform.wechatToken({ appId, appSecret });
+    const label = field(body.label, 80, '公众号名称', false) || '公众号 ' + appId.slice(-4);
+    const credentials = await checkedWechat({ appId, appSecret });
     saveAccount(owner, 'wechat', appId, label, credentials);
     return {};
   }
@@ -120,7 +120,13 @@ async function connect(owner, body) {
     const app = buffer.app();
     const callback = callbackUrl('buffer');
     if (!app || !callback) throw fail(503, '管理员需先配置 Eagleye 的 Buffer 应用及 HTTPS 回调。');
-    const returnPath = body.from_arxiv ? '/publishing/arxiv' : '/publishing';
+    const returnPage = new URL(body.from_arxiv === true ? '/publishing/arxiv' : '/publishing', callback);
+    if (returnPage.pathname.endsWith('/arxiv') && typeof body.return_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.return_date)) {
+      returnPage.searchParams.set('date', body.return_date);
+    } else if (returnPage.pathname === '/publishing' && typeof body.return_draft === 'string' && /^[a-f0-9-]{36}$/.test(body.return_draft)) {
+      returnPage.searchParams.set('draft', body.return_draft);
+    }
+    const returnPath = returnPage.pathname + returnPage.search;
     return beginAuthorization(owner, 'buffer', buffer.authorization(app.clientId, callback), { callback, returnPath });
   }
   if (body.platform === 'x') throw fail(422, '请通过 Buffer 免费版连接 X。');
@@ -153,23 +159,67 @@ async function completeBuffer(owner, query) {
   return returnPath;
 }
 
+function bufferGrant(owner) {
+  return db().prepare('SELECT credentials FROM publishing_buffer_grants WHERE user_id=?').get(owner);
+}
+
+function updateBufferChannels(connection, owner, channels) {
+  const sending = connection.prepare(`SELECT 1 FROM publishing_deliveries d JOIN publishing_accounts a ON a.id=d.account_id
+    WHERE d.user_id=? AND a.platform='x' AND a.external_id LIKE 'buffer:%' AND d.status='sending' LIMIT 1`).get(owner);
+  if (sending) throw fail(409, 'Buffer 正在提交稿件，请等结果返回后再同步频道。');
+  connection.prepare("UPDATE publishing_accounts SET connected=0,updated_at=? WHERE user_id=? AND platform='x' AND external_id LIKE 'buffer:%' AND connected=1")
+    .run(now(), owner);
+  for (const channel of channels) {
+    const label = channel.organization ? channel.label + ' · ' + channel.organization : channel.label;
+    saveAccount(owner, 'x', channel.id, label, null);
+  }
+}
+
 async function bindBuffer(owner, credentials) {
   const channels = await buffer.xChannels(credentials.accessToken);
-  if (!channels.length) throw fail(422, 'Buffer 里没有可发布的 X 频道。请先在 Buffer 连接自己的 X，再回来授权。');
   const connection = db();
   connection.transaction(() => {
-    const sending = connection.prepare(`SELECT 1 FROM publishing_deliveries d JOIN publishing_accounts a ON a.id=d.account_id
-      WHERE d.user_id=? AND a.platform='x' AND a.external_id LIKE 'buffer:%' AND d.status='sending' LIMIT 1`).get(owner);
-    if (sending) throw fail(409, 'Buffer 正在提交稿件，请等结果返回后重新授权。');
+    updateBufferChannels(connection, owner, channels);
     connection.prepare(`INSERT INTO publishing_buffer_grants (user_id,credentials) VALUES (?,?)
       ON CONFLICT(user_id) DO UPDATE SET credentials=excluded.credentials`).run(owner, seal(credentials, owner, 'buffer'));
-    connection.prepare("UPDATE publishing_accounts SET connected=0,updated_at=? WHERE user_id=? AND platform='x' AND external_id LIKE 'buffer:%'")
-      .run(now(), owner);
-    for (const channel of channels) {
-      const label = channel.organization ? channel.label + ' · ' + channel.organization : channel.label;
-      saveAccount(owner, 'x', channel.id, label, null);
-    }
   })();
+}
+
+async function syncBuffer(owner) {
+  const token = await bufferAccess(owner);
+  const expected = bufferGrant(owner)?.credentials;
+  if (!expected || unseal(expected, owner, 'buffer').accessToken !== token) throw fail(409, 'Buffer 授权已变更，请重新同步。');
+  const channels = await buffer.xChannels(token);
+  const connection = db();
+  connection.transaction(() => {
+    if (bufferGrant(owner)?.credentials !== expected) throw fail(409, 'Buffer 授权已变更，请重新同步。');
+    updateBufferChannels(connection, owner, channels);
+  })();
+}
+
+function forgetBuffer(owner) {
+  const connection = db();
+  connection.transaction(() => {
+    if (connection.prepare("SELECT 1 FROM publishing_accounts WHERE user_id=? AND platform='x' AND external_id LIKE 'buffer:%' AND connected=1").get(owner)) {
+      throw fail(409, '请先断开已连接的 X 频道。');
+    }
+    connection.prepare('DELETE FROM publishing_buffer_grants WHERE user_id=?').run(owner);
+  })();
+}
+
+async function checkedWechat(input) {
+  const credentials = await platform.wechatToken(input);
+  return { ...credentials, capabilities: await platform.wechatCapabilities(credentials.accessToken) };
+}
+
+async function checkWechat(owner, id) {
+  const account = accountFor(owner, id);
+  if (account?.platform !== 'wechat' || !account.connected) throw fail(404, '请先连接这个公众号。');
+  const previous = unseal(account.credentials, owner, id);
+  const next = await checkedWechat({ appId: previous.appId, appSecret: previous.appSecret });
+  const result = db().prepare('UPDATE publishing_accounts SET credentials=?,updated_at=? WHERE user_id=? AND id=? AND connected=1 AND credentials=?')
+    .run(seal(next, owner, id), now(), owner, id, account.credentials);
+  if (!result.changes) throw fail(409, '公众号连接已变更，请刷新后再验证。');
 }
 
 function publicDelivery(row) {
@@ -179,7 +229,13 @@ function publicDelivery(row) {
 
 function overview(owner) {
   const provider = "CASE WHEN platform='x' AND external_id LIKE 'buffer:%' THEN 'buffer' ELSE platform END";
-  const accounts = db().prepare(`SELECT id,platform,label,connected,updated_at,${provider} provider FROM publishing_accounts WHERE user_id=? ORDER BY platform,label`).all(owner);
+  const accounts = db().prepare(`SELECT id,platform,label,connected,updated_at,${provider} provider,
+    CASE WHEN platform='wechat' AND connected=1 THEN credentials END credentials
+    FROM publishing_accounts WHERE user_id=? ORDER BY platform,label`).all(owner).map(({ credentials, ...account }) => {
+    if (!credentials) return account;
+    try { return { ...account, wechat_capabilities: unseal(credentials, owner, account.id).capabilities || null }; }
+    catch { return { ...account, wechat_capabilities: null }; }
+  });
   const rows = db().prepare(`SELECT d.id,d.account_id,d.platform,d.status,d.title,d.receipt,d.error,d.run_at,d.created_at,d.updated_at,a.label account_label,
     CASE WHEN a.platform='x' AND a.external_id LIKE 'buffer:%' THEN 'buffer' ELSE a.platform END provider FROM publishing_deliveries d
     JOIN publishing_accounts a ON a.id=d.account_id WHERE d.user_id=? ORDER BY d.created_at DESC LIMIT 80`).all(owner);
@@ -187,6 +243,7 @@ function overview(owner) {
   try { key(); canConnect = true; } catch { /* exports and handoff remain usable */ }
   return { accounts, deliveries: rows.map(publicDelivery), can_connect: canConnect,
     buffer_ready: Boolean(canConnect && buffer.app() && callbackUrl('buffer')),
+    buffer_authorized: Boolean(canConnect && bufferGrant(owner)),
     buffer_personal_available: Boolean(canConnect && callbackUrl('buffer')) };
 }
 
@@ -288,12 +345,18 @@ function setStatus(row, status, receipt, error = '', runAt = row.run_at, expecte
 }
 
 function redUrl(value) {
-  try {
-    const url = new URL(value);
-    if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-        ((['www.xiaohongshu.com', 'xiaohongshu.com'].includes(url.hostname) && /^\/(explore|discovery\/item)\/[a-f0-9]{24}\/?$/i.test(url.pathname))
-          || (url.hostname === 'xhslink.com' && /^\/(?:[ao]\/)?[a-z0-9]+\/?$/i.test(url.pathname)))) return url.href;
-  } catch { /* invalid URL */ }
+  const shared = field(value, 2048, '小红书分享链接');
+  for (const link of shared.match(/https?:\/\/[^\s<>"，。！？；、）】》]+/gi) || []) {
+    try {
+      const url = new URL(link.replace(/[),.!]+$/, ''));
+      if (!url.username && !url.password && !url.port &&
+          ((['www.xiaohongshu.com', 'xiaohongshu.com'].includes(url.hostname) && /^\/(explore|discovery\/item)\/[a-f0-9]{24}\/?$/i.test(url.pathname))
+            || (url.hostname === 'xhslink.com' && /^\/(?:[ao]\/)?[a-z0-9]+\/?$/i.test(url.pathname)))) {
+        url.protocol = 'https:';
+        return url.href;
+      }
+    } catch { /* Try the next URL in the share text. */ }
+  }
   throw fail(400, '请粘贴小红书笔记分享链接。');
 }
 
@@ -330,10 +393,18 @@ function action(owner, id, body) {
   return overview(owner);
 }
 
-function handoff(owner, id) {
+async function handoff(owner, id, format = 'zip') {
   const row = delivery(owner, id);
   if (row.platform !== 'xiaohongshu' || !['handoff', 'published'].includes(row.status)) throw fail(409, '该图文包当前不可用。');
-  return Buffer.from(JSON.parse(row.content).bundle, 'base64');
+  const content = JSON.parse(row.content);
+  if (format === 'zip') return Buffer.from(content.bundle, 'base64');
+  if (format !== 'text') throw fail(400, '导出格式无效。');
+  if (typeof content.caption === 'string') return { title: row.title, caption: content.caption };
+  const zip = await require('jszip').loadAsync(Buffer.from(content.bundle, 'base64'));
+  const caption = await zip.file('caption.txt')?.async('string');
+  const start = caption?.indexOf('\n\n') ?? -1;
+  if (start < 0) throw fail(409, '此图文包没有可复制的正文，请下载后查看。');
+  return { title: row.title, caption: caption.slice(start + 2).split('\n\n来源与延伸阅读\n\n', 1)[0].trim() };
 }
 
 function imageSignature(id, expires) {
@@ -362,7 +433,7 @@ function bufferImage({ id, expires, signature }) {
 async function bufferAccess(owner) {
   const existing = updatingCredentials.get('buffer:' + owner);
   if (existing) return existing;
-  const row = db().prepare('SELECT credentials FROM publishing_buffer_grants WHERE user_id=?').get(owner);
+  const row = bufferGrant(owner);
   if (!row) throw fail(422, '请重新授权 Buffer。');
   const credentials = unseal(row.credentials, owner, 'buffer');
   if (credentials.personal || credentials.expires > Date.now() + 60000) return credentials.accessToken;
@@ -450,6 +521,9 @@ async function processDelivery(row) {
     if (checking && viaBuffer && Date.now() - receipt.bufferSubmittedAt > 24 * 60 * 60 * 1000) setStatus(row, 'uncertain', receipt, message);
     else if (checking) setStatus(row, 'submitted', receipt, message, after(5 * 60000));
     else if (withdrawing && !error.ambiguous) setStatus(row, receipt.posts?.length || receipt.articleId ? 'published' : 'draft', receipt, message);
+    else if (row.platform === 'wechat' && receipt.draftId && !receipt.publishId && platform.wechatPermissionDenied(error)) {
+      setStatus(row, 'draft', receipt, '图文已存公众号草稿箱。当前账号的发布接口受限，可到公众号后台打开这篇草稿并发表。');
+    }
     else setStatus(row, error.ambiguous ? 'uncertain' : 'failed', receipt, message);
     console.warn('[Social publishing]', row.id, row.platform, Number(error.statusCode) || 'internal', error.ambiguous ? 'uncertain' : 'failed');
   }
@@ -491,4 +565,5 @@ function stop() {
   worker = null;
 }
 
-module.exports = { overview, connect, completeX, completeBuffer, bufferImage, disconnect, enqueue, releasePlan, releaseGenerated, action, handoff, start, stop };
+module.exports = { overview, connect, completeX, completeBuffer, syncBuffer, forgetBuffer, checkWechat, bufferImage,
+  disconnect, enqueue, releasePlan, releaseGenerated, action, handoff, start, stop };
