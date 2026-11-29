@@ -1,5 +1,5 @@
 import { escapeAttr as a, escapeHtml as h } from '../utils.js';
-import { publishingRequest } from '../publishing-editor.js';
+import { browserPublishingDraft, publishingRequest } from '../publishing-editor.js';
 
 const names = { wechat: '微信公众号', x: 'X', xiaohongshu: '小红书', linkedin: 'LinkedIn', bilibili: 'B 站专栏' };
 const states = {
@@ -368,7 +368,7 @@ export function createSocialPublishing(root, signal) {
         const status = await browserExtension('ping', undefined, 1800);
         if (!status?.version) throw new Error('请更新 Eagleye 浏览器填稿扩展后重试。');
         notify('正在准备当前版图文。平台编辑器打开后，可在该标签页查看。');
-        const draft = await publishingRequest('/browser-draft', { method: 'POST', signal, body: { source, platform } });
+        const draft = await browserPublishingDraft(source, platform, signal);
         const result = await browserExtension('fill', draft, 210000);
         if (!result?.filled) throw new Error('请到刚打开的编辑器核对稿件。');
         notify('图文已填入' + names[platform] + '。请在平台核对预览和发布选项，再由你确认发布。');

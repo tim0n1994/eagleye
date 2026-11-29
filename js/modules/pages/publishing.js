@@ -615,6 +615,7 @@ export async function renderPublishing() {
     return {
       author: window.__currentUser?.()?.display_name || 'Eagleye',
       date: new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(saved.updated_at)),
+      source: { kind: 'personal', id: saved.id, revision: saved.updated_at },
       note: saved.xiaohongshu,
       xPosts: [{ text: saved.x_text }],
       xCover: firstPlacement ? assetUrl(saved, { id: firstPlacement.image_id }) : '',

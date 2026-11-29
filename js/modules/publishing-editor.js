@@ -35,6 +35,10 @@ export async function publishingRequest(path, options = {}) {
   return data;
 }
 
+export function browserPublishingDraft(source, platform, signal) {
+  return publishingRequest('/browser-draft', { method: 'POST', signal, body: { source, platform } });
+}
+
 const state = {
   enabled: false,
   workspace: { selected_ids: [], brief: '' },

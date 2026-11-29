@@ -237,6 +237,9 @@
 .arv-thread-body { margin: 0 14px 0 29px; padding: 0 0 13px 22px; border-left: 1px solid var(--reading-rule); }
 .arv-thread-body img { display: block; width: 100%; height: auto; margin-top: 9px; border: 1px solid var(--reading-rule); border-radius: 8px; box-sizing: border-box; }
 .arv-reading-wechat iframe { display: block; width: 100%; height: min(65dvh, 640px); border: 0; background: #fff; }
+.arv-reading-linkedin .arv-reading-avatar { background: #e4eef8; color: #15568d; }
+.arv-reading-linkedin .arv-reading-note { padding-bottom: 8px; }
+.arv-reading-linkedin article > img { display: block; width: 100%; height: auto; }
 .arv-reading-message { margin: 0; padding: 18px 14px; font-size: 13px; overflow-wrap: anywhere; }
 @media (pointer: coarse) {
   .arv-release-preview .arv-reading-dots button, .arv-release-preview .arv-reading-gallery button { min-width: 44px; min-height: 44px; }

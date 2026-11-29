@@ -357,6 +357,7 @@ export async function renderArxivEditorial() {
     });
     return {
       date, author: words('论文笔记', 'Paper Notes'), note: draft.xiaohongshu, xPosts,
+      source: { kind: 'arxiv', id: draft.id, date, revision: String(draft.revision) },
       xCover: (draft.images.x || defaultImage('x')) === 'none' ? '' : media('/image', { slot: 'x', v: uploadedAt }),
       cardUrl: index => media('/render', { format: 'card', index }),
       wechatUrl: media('/render', { format: 'wechat' }),

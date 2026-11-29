@@ -1,5 +1,6 @@
 import { escapeHtml as h, escapeAttr as a } from '../utils.js';
 import { getLanguage } from '../i18n.js';
+import { browserPublishingDraft } from '../publishing-editor.js';
 
 const words = (zh, en) => getLanguage() === 'zh' ? zh : en;
 
@@ -140,8 +141,31 @@ async function wechatArticle(panel, { author, date, wechatUrl }, signal) {
   }
 }
 
+async function linkedinPost(panel, model, signal) {
+  const header = readingHeader('LinkedIn', words('图文动态', 'Post'));
+  panel.innerHTML = header +
+    `<p class="arv-reading-message" role="status">${words('正在读取 LinkedIn 图文…', 'Loading the LinkedIn post…')}</p>`;
+  const message = panel.querySelector('[role="status"]');
+  try {
+    const { posts, images } = await browserPublishingDraft(model.source, 'linkedin', signal);
+    if (signal.aborted) return;
+    panel.innerHTML = header + `<article>${byline(model)}
+      <div class="arv-reading-note"><p>${h(posts[0])}</p></div></article>`;
+    const article = panel.querySelector('article');
+    for (const image of images) {
+      const cover = document.createElement('img');
+      cover.dataset.previewImage = '';
+      cover.alt = words('LinkedIn 配图', 'LinkedIn post image');
+      cover.src = 'data:' + image.mime + ';base64,' + image.data;
+      article.append(cover);
+    }
+  } catch (error) {
+    if (!signal.aborted) message.textContent = error.message;
+  }
+}
+
 export function createPublishingPreview(root, routeSignal) {
-  const platforms = { red: words('小红书', 'Xiaohongshu'), x: 'X', wechat: words('公众号', 'WeChat') };
+  const platforms = { red: words('小红书', 'Xiaohongshu'), x: 'X', wechat: words('公众号', 'WeChat'), linkedin: 'LinkedIn' };
   const dialog = document.createElement('dialog');
   dialog.className = 'arv-dialog arv-release-preview';
   dialog.setAttribute('aria-labelledby', 'publishing-preview-title');
@@ -150,8 +174,9 @@ export function createPublishingPreview(root, routeSignal) {
     <form method="dialog"><button autofocus>${words('关闭', 'Close')}</button></form>
   </header><div data-preview-content></div>`;
   root.append(dialog);
+  const content = dialog.querySelector('[data-preview-content]');
   let session;
-  const end = () => { session?.abort(); session = undefined; };
+  const end = () => { session?.abort(); session = undefined; content.replaceChildren(); };
   // A queued close event from the previous opening can arrive after reopening.
   dialog.addEventListener('close', () => { if (!dialog.open) end(); }, { signal: routeSignal });
   routeSignal.addEventListener('abort', () => { end(); dialog.remove(); }, { once: true });
@@ -160,7 +185,6 @@ export function createPublishingPreview(root, routeSignal) {
     end();
     session = new AbortController();
     const { signal } = session;
-    const content = dialog.querySelector('[data-preview-content]');
     content.innerHTML = `<p class="arv-reading-message" role="status">${words('正在读取当前稿件…', 'Loading the current draft…')}</p>`;
     if (!dialog.open) dialog.showModal();
     let model;
@@ -191,6 +215,8 @@ export function createPublishingPreview(root, routeSignal) {
         const panel = panels[index];
         if (name === 'wechat') {
           void wechatArticle(panel, model, signal);
+        } else if (name === 'linkedin') {
+          void linkedinPost(panel, model, signal);
         } else {
           panel.innerHTML = name === 'red' ? redNote(model) : xThread(model);
           if (name === 'red' && model.note.cards.length) bindCarousel(panel, signal);
