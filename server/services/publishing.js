@@ -93,6 +93,13 @@ function normalizedVoice(value, userId) {
   };
 }
 
+function generationVoice(userId, preset) {
+  const voice = getVoiceState(userId);
+  if (preset === undefined || preset === null) return voice;
+  if (!hasStyle(preset, userId)) throw httpError(400, '请选择可用的写作风格。');
+  return { ...voice, style_preset: preset };
+}
+
 function validateSelectionIds(selectedIds, db, maxItems = MAX_ITEMS) {
   if (!Array.isArray(selectedIds)) throw httpError(400, 'selected_ids must be an array');
   if (selectedIds.length > maxItems) throw httpError(400, `At most ${maxItems} items are allowed`);
@@ -196,6 +203,7 @@ function rowToDraft(row) {
     status: row.status,
     status_message: row.status_message || '',
     generation_stage: row.generation_stage || '',
+    style_preset: row.style_preset || null,
     wechat: parseStoredJSON(row.wechat_json, { title: '', summary: '', markdown: '' }),
     xiaohongshu: parseStoredJSON(row.xiaohongshu_json, { title: '', caption: '', tags: [], cards: [] }),
     sources: parseStoredJSON(row.sources_json, []),
@@ -506,7 +514,7 @@ async function writeDraftText(userId, draft, timeoutMs) {
   try {
     const provider = getPublishingProvider();
     if (!provider) throw httpError(503, '模型未配置。请在设置中配置原有 LLM provider/pool。', 'LLM_NOT_CONFIGURED');
-    const voice = getVoiceState(userId);
+    const voice = generationVoice(userId, hasStyle(draft.style_preset, userId) ? draft.style_preset : undefined);
     const guide = styleGuide(voice.style_preset, { userId });
     const plan = deadline >= 90000 ? await planStyleDraft(provider, guide, materialForPlanning(draft.sources),
       { angle: draft.brief, signal: controller.signal }) : null;
@@ -645,13 +653,14 @@ function createDraft(userId, input) {
   const theme = input.theme === undefined ? 'paper' : input.theme;
   if (!THEMES.has(theme)) throw httpError(400, 'theme must be paper, ink, or mint');
   const sources = buildSourceSnapshot(db, itemIds, userId);
+  const { style_preset: preset } = generationVoice(userId, input.style_preset);
   const id = crypto.randomUUID();
   const timestamp = nowISO();
   db.prepare([
     'INSERT INTO publishing_drafts',
-    '(id, user_id, title, brief, theme, status, generation_stage, sources_json, warnings_json, created_at, updated_at)',
-    "VALUES (?, ?, '', ?, ?, 'generating', 'writing', ?, ?, ?, ?)",
-  ].join(' ')).run(id, userId, brief, theme, JSON.stringify(sources), JSON.stringify(generationWarnings(sources)), timestamp, timestamp);
+    '(id, user_id, title, brief, theme, style_preset, status, generation_stage, sources_json, warnings_json, created_at, updated_at)',
+    "VALUES (?, ?, '', ?, ?, ?, 'generating', 'writing', ?, ?, ?, ?)",
+  ].join(' ')).run(id, userId, brief, theme, preset, JSON.stringify(sources), JSON.stringify(generationWarnings(sources)), timestamp, timestamp);
   return getDraft(userId, id);
 }
 
@@ -858,6 +867,7 @@ function workspaceResponse(userId) {
 }
 
 module.exports = {
+  generationVoice,
   recordReleaseMessage,
   getWorkspaceState,
   getVoiceState,

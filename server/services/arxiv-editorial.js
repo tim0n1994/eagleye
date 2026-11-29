@@ -246,7 +246,7 @@ function validateEdition(value, papers, checkedEvidence) {
 }
 
 async function composeEdition(candidates, {
-  angle = '', notes = {}, voice, userId, onStatus = () => {}, provider = getPublishingProvider(), auto = false,
+  angle = '', notes = {}, voice, stylePreset, userId, onStatus = () => {}, provider = getPublishingProvider(), auto = false,
 } = {}) {
   if (!provider) throw new Error('请配置 Eagleye 创作使用的 LLM 网关');
   if (!candidates.length || (!auto && candidates.length > 3)) throw new Error('请选择 1 至 3 篇论文');
@@ -265,7 +265,7 @@ async function composeEdition(candidates, {
     papers.push(...await Promise.all(candidates.map(candidate => readPaperEvidence(candidate))));
   }
   onStatus(papers.map(p => ({ id: p.id, evidence: p.mode, passages: p.passages.length })));
-  const engineStyle = voice?.style_preset && voice.style_preset !== DEFAULT_STYLE ? voice.style_preset : DEFAULT_PAPER_STYLE;
+  const engineStyle = stylePreset || (voice?.style_preset && voice.style_preset !== DEFAULT_STYLE ? voice.style_preset : DEFAULT_PAPER_STYLE);
   const guide = styleGuide(engineStyle, { userId, formats: ['x', 'wechat', 'xiaohongshu'], genre: 'paper' });
   const sourceData = papers.map(paper => ({
     id: paper.id, title: paper.title, version: paper.version, mode: paper.mode, url: paper.url,

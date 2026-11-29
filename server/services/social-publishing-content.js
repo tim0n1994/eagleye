@@ -2,6 +2,7 @@ const { createHash } = require('node:crypto');
 const { load } = require('cheerio');
 const sharp = require('sharp');
 const { parseTweet } = require('twitter-text');
+const markdown = require('markdown-it')({ html: false });
 const { fail } = require('./social-publishing-platforms');
 const publishing = require('./publishing');
 const { hydrateImages } = require('./publishing-media');
@@ -79,6 +80,28 @@ async function forPlatform(draft, platform, target) {
     if (target.require_image && !image) throw fail(422, 'X 配图尚未生成，请补图后再提交。');
     if (image && Buffer.byteLength(image.data, 'base64') > 5 * 1024 * 1024) throw fail(422, 'X 配图超过 5 MB，请替换。');
     return { title: clip(posts[0], 120), posts: posts.map(text => text.trim()), image, aiImage: image?.origin === 'generated' };
+  }
+  if (platform === 'linkedin') {
+    const source = draft.sources.find(item => typeof item.url === 'string' && /^https?:\/\//i.test(item.url))?.url;
+    const text = boundText(target.linkedin_text ?? [draft.wechat.title, draft.wechat.summary, source].filter(Boolean).join('\n\n'),
+      3000, 'LinkedIn 正文');
+    const id = draft.wechat.images?.[0]?.image_id || (draft.assets?.x && 'x');
+    const image = id ? findImage(draft, id) : null;
+    if (target.require_image && !image) throw fail(422, 'LinkedIn 配图尚未生成，请补图后再提交。');
+    if (image && Buffer.byteLength(image.data, 'base64') > 5 * 1024 * 1024) throw fail(422, 'LinkedIn 配图超过 5 MB，请替换。');
+    return { title: clip(draft.wechat.title || text, 120), posts: [text], image };
+  }
+  if (platform === 'bilibili') {
+    const category = Number(target.bilibili_category);
+    if (!Number.isSafeInteger(category) || category <= 0) throw fail(400, '请选择 B 站专栏分类。');
+    const title = boundText(target.bilibili_title ?? clip(draft.wechat.title, 40), 40, 'B 站专栏标题');
+    const html = markdown.render(draft.wechat.markdown || '');
+    const plain = load(html).text().trim().replace(/\s+/g, ' ');
+    if (Array.from(plain).length < 200 || Array.from(plain).length > 40000) throw fail(422, 'B 站专栏正文需要 200 至 40000 字。');
+    const id = draft.wechat.images?.[0]?.image_id;
+    const image = id ? await wechatImage(findImage(draft, id)) : null;
+    if (target.require_image && !image) throw fail(422, 'B 站专栏配图尚未生成，请补图后再提交。');
+    return { category, title, html, summary: clip(plain, 250), image };
   }
   const title = boundText(draft.xiaohongshu.title, 20, '小红书标题');
   if (!draft.xiaohongshu.cards?.length) throw fail(422, '请先生成小红书图卡。');

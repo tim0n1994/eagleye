@@ -128,7 +128,7 @@ function registerSocialRoutes(routes) {
           const destination = new URL(result.return_path || '/publishing', location.origin);
           const page = destination.origin === location.origin && ['/publishing', '/publishing/arxiv'].includes(destination.pathname)
             ? destination : new URL('/publishing', location.origin);
-          page.searchParams.set('social', '${provider === 'buffer' ? 'buffer-connected' : 'connected'}');
+          page.searchParams.set('social', '${provider === 'x' ? 'connected' : provider + '-connected'}');
           return location.replace(page.pathname + page.search);
         }
         throw new Error(response.status === 401 ? '请登录原来的 Eagleye 账号，再发起授权。' : result.error || '${label} 授权失败。');
@@ -136,12 +136,17 @@ function registerSocialRoutes(routes) {
   };
   routes['/api/publishing/social/x/return'] = authorizationReturn('x', 'X');
   routes['/api/publishing/social/buffer/return'] = authorizationReturn('buffer', 'Buffer');
+  routes['/api/publishing/social/bilibili/return'] = authorizationReturn('bilibili', 'B 站');
   routes['/api/publishing/social/x/callback'] = socialRoute(['POST'], async (req, res) => {
     await social.completeX(req.user.id, await payload(req, 5000));
     sendJSON(res, 200, { connected: true });
   });
   routes['/api/publishing/social/buffer/callback'] = socialRoute(['POST'], async (req, res) => {
     const returnPath = await social.completeBuffer(req.user.id, await payload(req, 8000));
+    sendJSON(res, 200, { connected: true, return_path: returnPath });
+  });
+  routes['/api/publishing/social/bilibili/callback'] = socialRoute(['POST'], async (req, res) => {
+    const returnPath = await social.completeBilibili(req.user.id, await payload(req, 8000));
     sendJSON(res, 200, { connected: true, return_path: returnPath });
   });
   routes['/api/publishing/social/buffer/image'] = async (req, res, { query }) => {
@@ -167,7 +172,7 @@ function registerSocialRoutes(routes) {
   });
   routes['/api/publishing/social/handoff'] = socialRoute(['GET'], async (req, res, { query }) => {
     const file = await social.handoff(req.user.id, query.id, query.format);
-    if (query.format === 'text') return sendJSON(res, 200, file);
+    if (['text', 'share'].includes(query.format)) return sendJSON(res, 200, file);
     res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="Eagleye-Xiaohongshu.zip"', 'X-Content-Type-Options': 'nosniff' });
     res.end(file);
   });
@@ -214,7 +219,7 @@ function registerArxivEditorialRoutes(routes) {
     const editionDate = editorial.dateValue(date);
     const finish = release ? id => require('../services/social-publishing')
       .releaseGenerated(req.user.id, { kind: 'arxiv', id, date: editionDate, revision: '0' }, release) : null;
-    return sendJSON(res, 202, await editorial.generate(req.user.id, editionDate, finish));
+    return sendJSON(res, 202, await editorial.generate(req.user.id, editionDate, finish, body?.style_preset));
   });
   routes['/api/publishing/arxiv/image'] = arxivRoute(['GET', 'POST'], async (req, res, { date, draft, slot, mode, revision }) => {
     const editionDate = editorial.dateValue(date);

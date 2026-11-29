@@ -659,10 +659,10 @@ export async function renderPublishing() {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
-  async function generate(release) {
+  async function generate(release, stylePreset) {
     if (session.generating) return;
     const body = { illustrated: true, item_ids: [...publishing.state.workspace.selected_ids], brief: session.brief ?? publishing.state.workspace.brief,
-      theme: $('[data-generation-theme]').value, ...(release ? { release } : {}) };
+      theme: $('[data-generation-theme]').value, ...(release ? { release } : {}), ...(stylePreset ? { style_preset: stylePreset } : {}) };
     session.generationError = '';
     session.generating = true; updateStatus();
     const version = ++viewVersion;
@@ -774,7 +774,7 @@ export async function renderPublishing() {
       changed(); renderCurrent(); return;
     }
     if (action === 'generate') return generate();
-    if (action === 'generate-release') return openSocial({ generate });
+    if (action === 'generate-release') return openSocial({ generate, sourceCount: publishing.state.workspace.selected_ids.length, stylePreset: session.voice.style_preset });
     if (action === 'social-publish') {
       const draft = await saveDraft();
       await openSocial({ draft, source: { kind: 'personal', id: draft.id, revision: draft.updated_at } });

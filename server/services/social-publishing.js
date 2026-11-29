@@ -2,10 +2,12 @@ const { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, r
 const { getDB } = require('../db/connection');
 const platform = require('./social-publishing-platforms');
 const buffer = require('./social-publishing-buffer');
+const bilibili = require('./social-publishing-bilibili');
 const { loadSnapshot, forPlatform } = require('./social-publishing-content');
 
 const { fail } = platform;
-const PLATFORMS = new Set(['wechat', 'x', 'xiaohongshu']);
+const PLATFORMS = new Set(['wechat', 'x', 'xiaohongshu', 'linkedin', 'bilibili']);
+const BUFFER_ACCOUNTS = "platform IN ('x','linkedin') AND external_id LIKE 'buffer:%'";
 const updatingCredentials = new Map();
 const activeDeliveries = new Set();
 const IMAGE_LIFETIME = 7 * 24 * 60 * 60 * 1000;
@@ -61,7 +63,7 @@ function publicOrigin() {
 
 function callbackUrl(provider = 'x') {
   const origin = publicOrigin();
-  if (!origin || (provider === 'buffer' && origin.protocol !== 'https:')) return '';
+  if (!origin || (provider !== 'x' && origin.protocol !== 'https:')) return '';
   return new URL('/api/publishing/social/' + provider + '/return', origin).href;
 }
 
@@ -116,10 +118,11 @@ async function connect(owner, body) {
     await bindBuffer(owner, { accessToken, personal: true });
     return {};
   }
-  if (body.platform === 'buffer') {
-    const app = buffer.app();
-    const callback = callbackUrl('buffer');
-    if (!app || !callback) throw fail(503, '管理员需先配置 Eagleye 的 Buffer 应用及 HTTPS 回调。');
+  if (['buffer', 'bilibili'].includes(body.platform)) {
+    const provider = body.platform === 'buffer' ? buffer : bilibili;
+    const app = provider.app();
+    const callback = callbackUrl(body.platform);
+    if (!app || !callback) throw fail(503, '管理员需先配置该渠道的开放平台应用及 HTTPS 回调。');
     const returnPage = new URL(body.from_arxiv === true ? '/publishing/arxiv' : '/publishing', callback);
     if (returnPage.pathname.endsWith('/arxiv') && typeof body.return_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.return_date)) {
       returnPage.searchParams.set('date', body.return_date);
@@ -127,7 +130,7 @@ async function connect(owner, body) {
       returnPage.searchParams.set('draft', body.return_draft);
     }
     const returnPath = returnPage.pathname + returnPage.search;
-    return beginAuthorization(owner, 'buffer', buffer.authorization(app.clientId, callback), { callback, returnPath });
+    return beginAuthorization(owner, body.platform, provider.authorization(app.clientId, callback), { callback, returnPath });
   }
   if (body.platform === 'x') throw fail(422, '请通过 Buffer 免费版连接 X。');
   throw fail(400, '请选择发布平台。');
@@ -159,24 +162,32 @@ async function completeBuffer(owner, query) {
   return returnPath;
 }
 
+async function completeBilibili(owner, query) {
+  const { code, returnPath } = finishAuthorization(owner, 'bilibili', query);
+  const credentials = await bilibili.tokens('authorization_code', code);
+  const { id, label, categories } = await bilibili.profile(credentials.accessToken);
+  saveAccount(owner, 'bilibili', id, label, { ...credentials, categories });
+  return returnPath;
+}
+
 function bufferGrant(owner) {
   return db().prepare('SELECT credentials FROM publishing_buffer_grants WHERE user_id=?').get(owner);
 }
 
 function updateBufferChannels(connection, owner, channels) {
   const sending = connection.prepare(`SELECT 1 FROM publishing_deliveries d JOIN publishing_accounts a ON a.id=d.account_id
-    WHERE d.user_id=? AND a.platform='x' AND a.external_id LIKE 'buffer:%' AND d.status='sending' LIMIT 1`).get(owner);
+    WHERE d.user_id=? AND a.platform IN ('x','linkedin') AND a.external_id LIKE 'buffer:%' AND d.status='sending' LIMIT 1`).get(owner);
   if (sending) throw fail(409, 'Buffer 正在提交稿件，请等结果返回后再同步频道。');
-  connection.prepare("UPDATE publishing_accounts SET connected=0,updated_at=? WHERE user_id=? AND platform='x' AND external_id LIKE 'buffer:%' AND connected=1")
+  connection.prepare(`UPDATE publishing_accounts SET connected=0,updated_at=? WHERE user_id=? AND ${BUFFER_ACCOUNTS} AND connected=1`)
     .run(now(), owner);
   for (const channel of channels) {
     const label = channel.organization ? channel.label + ' · ' + channel.organization : channel.label;
-    saveAccount(owner, 'x', channel.id, label, null);
+    saveAccount(owner, channel.platform, channel.id, label, null);
   }
 }
 
 async function bindBuffer(owner, credentials) {
-  const channels = await buffer.xChannels(credentials.accessToken);
+  const channels = await buffer.eligibleChannels(credentials.accessToken);
   const connection = db();
   connection.transaction(() => {
     updateBufferChannels(connection, owner, channels);
@@ -189,7 +200,7 @@ async function syncBuffer(owner) {
   const token = await bufferAccess(owner);
   const expected = bufferGrant(owner)?.credentials;
   if (!expected || unseal(expected, owner, 'buffer').accessToken !== token) throw fail(409, 'Buffer 授权已变更，请重新同步。');
-  const channels = await buffer.xChannels(token);
+  const channels = await buffer.eligibleChannels(token);
   const connection = db();
   connection.transaction(() => {
     if (bufferGrant(owner)?.credentials !== expected) throw fail(409, 'Buffer 授权已变更，请重新同步。');
@@ -200,8 +211,8 @@ async function syncBuffer(owner) {
 function forgetBuffer(owner) {
   const connection = db();
   connection.transaction(() => {
-    if (connection.prepare("SELECT 1 FROM publishing_accounts WHERE user_id=? AND platform='x' AND external_id LIKE 'buffer:%' AND connected=1").get(owner)) {
-      throw fail(409, '请先断开已连接的 X 频道。');
+    if (connection.prepare(`SELECT 1 FROM publishing_accounts WHERE user_id=? AND ${BUFFER_ACCOUNTS} AND connected=1`).get(owner)) {
+      throw fail(409, '请先断开已连接的 Buffer 频道。');
     }
     connection.prepare('DELETE FROM publishing_buffer_grants WHERE user_id=?').run(owner);
   })();
@@ -228,21 +239,25 @@ function publicDelivery(row) {
 }
 
 function overview(owner) {
-  const provider = "CASE WHEN platform='x' AND external_id LIKE 'buffer:%' THEN 'buffer' ELSE platform END";
+  const provider = `CASE WHEN ${BUFFER_ACCOUNTS} THEN 'buffer' ELSE platform END`;
   const accounts = db().prepare(`SELECT id,platform,label,connected,updated_at,${provider} provider,
-    CASE WHEN platform='wechat' AND connected=1 THEN credentials END credentials
+    CASE WHEN platform IN ('wechat','bilibili') AND connected=1 THEN credentials END credentials
     FROM publishing_accounts WHERE user_id=? ORDER BY platform,label`).all(owner).map(({ credentials, ...account }) => {
     if (!credentials) return account;
-    try { return { ...account, wechat_capabilities: unseal(credentials, owner, account.id).capabilities || null }; }
-    catch { return { ...account, wechat_capabilities: null }; }
+    try {
+      const info = unseal(credentials, owner, account.id);
+      return account.platform === 'wechat' ? { ...account, wechat_capabilities: info.capabilities || null }
+        : { ...account, bilibili_categories: info.categories || [] };
+    } catch { return account; }
   });
   const rows = db().prepare(`SELECT d.id,d.account_id,d.platform,d.status,d.title,d.receipt,d.error,d.run_at,d.created_at,d.updated_at,a.label account_label,
-    CASE WHEN a.platform='x' AND a.external_id LIKE 'buffer:%' THEN 'buffer' ELSE a.platform END provider FROM publishing_deliveries d
+    CASE WHEN a.platform IN ('x','linkedin') AND a.external_id LIKE 'buffer:%' THEN 'buffer' ELSE a.platform END provider FROM publishing_deliveries d
     JOIN publishing_accounts a ON a.id=d.account_id WHERE d.user_id=? ORDER BY d.created_at DESC LIMIT 80`).all(owner);
   let canConnect = false;
   try { key(); canConnect = true; } catch { /* exports and handoff remain usable */ }
   return { accounts, deliveries: rows.map(publicDelivery), can_connect: canConnect,
     buffer_ready: Boolean(canConnect && buffer.app() && callbackUrl('buffer')),
+    bilibili_ready: Boolean(canConnect && bilibili.app() && callbackUrl('bilibili')),
     buffer_authorized: Boolean(canConnect && bufferGrant(owner)),
     buffer_personal_available: Boolean(canConnect && callbackUrl('buffer')) };
 }
@@ -257,7 +272,7 @@ function disconnect(owner, id) {
     connection.prepare("UPDATE publishing_accounts SET connected=0,credentials='',updated_at=? WHERE user_id=? AND id=?").run(now(), owner, id);
     if (!buffer.isBuffer(account)) return;
     connection.prepare("UPDATE publishing_deliveries SET status='cancelled',updated_at=? WHERE account_id=? AND status='queued'").run(now(), id);
-    const remaining = connection.prepare("SELECT 1 FROM publishing_accounts WHERE user_id=? AND platform='x' AND external_id LIKE 'buffer:%' AND connected=1").get(owner);
+    const remaining = connection.prepare(`SELECT 1 FROM publishing_accounts WHERE user_id=? AND ${BUFFER_ACCOUNTS} AND connected=1`).get(owner);
     if (!remaining) connection.prepare('DELETE FROM publishing_buffer_grants WHERE user_id=?').run(owner);
   })();
 }
@@ -279,9 +294,16 @@ function releasePlan(owner, input) {
     if (!target || typeof target.account_id !== 'string' || selected.has(target.account_id)) throw fail(400, '发布账号无效或重复。');
     const account = accountFor(owner, target.account_id);
     if (!account?.connected || !PLATFORMS.has(account.platform)) throw fail(422, '请先绑定可用的发布账号。');
-    if (account.platform === 'x' && !buffer.isBuffer(account)) throw fail(422, 'X 发布使用 Buffer 免费版，请选择已连接的 Buffer 频道。');
+    if (['x', 'linkedin'].includes(account.platform) && !buffer.isBuffer(account)) throw fail(422, '请选择已连接的 Buffer 频道。');
     if (buffer.isBuffer(account) && !callbackUrl('buffer')) throw fail(503, 'Buffer 发布暂未配置。');
     if (account.platform !== 'xiaohongshu') key();
+    if (account.platform === 'bilibili') {
+      if (!bilibili.app()) throw fail(503, 'B 站开放平台应用暂未配置。');
+      const selection = Number(target.bilibili_category);
+      if (!unseal(account.credentials, owner, account.id).categories?.some(category => category.id === selection)) {
+        throw fail(422, '请选择当前 B 站账号可用的专栏分类。');
+      }
+    }
     selected.add(account.id);
   }
   return { targets: input.targets, run_at: publishAt(input.run_at) };
@@ -372,7 +394,7 @@ function action(owner, id, body) {
   } else if (body.action === 'cancel' && ['queued', 'handoff'].includes(row.status)) {
     update('cancelled');
   } else if (body.action === 'retry' && ['failed', 'cancelled'].includes(row.status)
-      && (row.platform === 'wechat' || viaBuffer) && !receipt.bufferId) {
+      && (['wechat','bilibili'].includes(row.platform) || viaBuffer) && !receipt.bufferId && !receipt.bilibiliId) {
     if (!accountFor(owner, row.account_id)?.connected) throw fail(422, '请先重新连接该发布账号。');
     update('queued', '', now());
   } else if (body.action === 'refresh' && ['submitted', 'uncertain'].includes(row.status) && (receipt.publishId || receipt.bufferId)) {
@@ -383,7 +405,11 @@ function action(owner, id, body) {
     const changed = db().prepare(`UPDATE publishing_deliveries SET status='queued',content=?,run_at=?,updated_at=?,error=''
       WHERE id=? AND user_id=? AND status='draft'`).run(content, now(), now(), row.id, owner);
     if (!changed.changes) throw fail(409, '发布状态已经变化，请刷新记录。');
-  } else if (body.action === 'withdraw' && row.platform !== 'xiaohongshu' && !viaBuffer &&
+  } else if (body.action === 'confirm-bilibili' && row.platform === 'bilibili' && row.status === 'review' && /^\d{1,24}$/.test(receipt.bilibiliId || '')) {
+    receipt.url = 'https://www.bilibili.com/read/cv' + receipt.bilibiliId;
+    receipt.confirmedByUser = true;
+    update('published');
+  } else if (body.action === 'withdraw' && ['wechat','x'].includes(row.platform) && !viaBuffer &&
      (row.status === 'published' || row.status === 'draft' || (row.status === 'failed' && receipt.posts?.length))) {
     if (!accountFor(owner, row.account_id)?.connected) throw fail(422, '请先重新连接该发布账号。');
     update('withdraw_queued', '', now());
@@ -398,13 +424,21 @@ async function handoff(owner, id, format = 'zip') {
   if (row.platform !== 'xiaohongshu' || !['handoff', 'published'].includes(row.status)) throw fail(409, '该图文包当前不可用。');
   const content = JSON.parse(row.content);
   if (format === 'zip') return Buffer.from(content.bundle, 'base64');
-  if (format !== 'text') throw fail(400, '导出格式无效。');
-  if (typeof content.caption === 'string') return { title: row.title, caption: content.caption };
+  if (!['text', 'share'].includes(format)) throw fail(400, '导出格式无效。');
+  if (format === 'text' && typeof content.caption === 'string') return { title: row.title, caption: content.caption };
   const zip = await require('jszip').loadAsync(Buffer.from(content.bundle, 'base64'));
-  const caption = await zip.file('caption.txt')?.async('string');
-  const start = caption?.indexOf('\n\n') ?? -1;
-  if (start < 0) throw fail(409, '此图文包没有可复制的正文，请下载后查看。');
-  return { title: row.title, caption: caption.slice(start + 2).split('\n\n来源与延伸阅读\n\n', 1)[0].trim() };
+  let caption = content.caption;
+  if (typeof caption !== 'string') {
+    const exported = await zip.file('caption.txt')?.async('string');
+    const start = exported?.indexOf('\n\n') ?? -1;
+    if (start < 0) throw fail(409, '此图文包没有可复制的正文，请下载后查看。');
+    caption = exported.slice(start + 2).split('\n\n来源与延伸阅读\n\n', 1)[0].trim();
+  }
+  if (format === 'text') return { title: row.title, caption };
+  const filenames = Object.keys(zip.files).filter(name => /^0[1-6]\.png$/.test(name)).sort();
+  if (!filenames.length) throw fail(409, '此发布记录没有可分享的图卡。');
+  const cards = await Promise.all(filenames.map(async name => ({ name, data: await zip.file(name).async('base64') })));
+  return { title: row.title, caption, cards };
 }
 
 function imageSignature(id, expires) {
@@ -423,7 +457,7 @@ function bufferImage({ id, expires, signature }) {
       || Number(expires) <= Date.now() || typeof signature !== 'string' || !/^[0-9a-f]{64}$/.test(signature)
       || !timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(imageSignature(id, expires), 'hex'))) return null;
   const row = db().prepare(`SELECT d.content FROM publishing_deliveries d JOIN publishing_accounts a ON a.id=d.account_id
-    WHERE d.id=? AND d.platform='x' AND a.external_id LIKE 'buffer:%'
+    WHERE d.id=? AND d.platform IN ('x','linkedin') AND a.external_id LIKE 'buffer:%'
     AND d.status IN ('sending','submitted','uncertain','published','rejected')`).get(id);
   const image = row && JSON.parse(row.content).image;
   if (!image || !['image/jpeg', 'image/png', 'image/webp'].includes(image.mime)) return null;
@@ -460,9 +494,10 @@ async function accessToken(row) {
   const credentials = unseal(account.credentials, account.user_id, account.id);
   if (credentials.expires > Date.now() + 60000) return credentials.accessToken;
   const update = (async () => {
-    const next = account.platform === 'x' ? await platform.xToken(credentials, {
-      grant_type: 'refresh_token', refresh_token: credentials.refreshToken,
-    }) : await platform.wechatToken(credentials);
+    let next;
+    if (account.platform === 'x') next = await platform.xToken(credentials, { grant_type: 'refresh_token', refresh_token: credentials.refreshToken });
+    else if (account.platform === 'bilibili') next = { ...credentials, ...await bilibili.tokens('refresh_token', credentials.refreshToken) };
+    else next = await platform.wechatToken(credentials);
     const saved = db().prepare('UPDATE publishing_accounts SET credentials=?,updated_at=? WHERE id=? AND connected=1 AND credentials=?')
       .run(seal(next, account.user_id, account.id), now(), account.id, account.credentials);
     if (!saved.changes) throw fail(409, '发布授权在操作期间发生变化，请重试。');
@@ -504,7 +539,7 @@ async function processDelivery(row) {
     const token = await accessToken(row);
     const content = JSON.parse(row.content);
     if (viaBuffer) {
-      const { state, error } = checking ? await buffer.postStatus(token, receipt)
+      const { state, error } = checking ? await buffer.postStatus(token, row.platform, receipt)
         : await buffer.send(token, account, content, receipt, content.image && !receipt.bufferId ? bufferImageUrl(row) : '', checkpoint);
       const nextCheck = after(45000);
       if (state === 'submitted' && Date.now() - receipt.bufferSubmittedAt > 24 * 60 * 60 * 1000) {
@@ -512,6 +547,7 @@ async function processDelivery(row) {
       }
       return setStatus(row, state, receipt, error, state === 'submitted' ? nextCheck : row.run_at);
     }
+    if (row.platform === 'bilibili') return setStatus(row, await bilibili.send(token, content, receipt, checkpoint), receipt);
     const status = withdrawing ? await withdraw(row, token, receipt, checkpoint)
       : checking ? await platform.wechatStatus(token, receipt)
         : await platform.sendWechat(token, content, receipt, checkpoint);
@@ -565,5 +601,5 @@ function stop() {
   worker = null;
 }
 
-module.exports = { overview, connect, completeX, completeBuffer, syncBuffer, forgetBuffer, checkWechat, bufferImage,
+module.exports = { overview, connect, completeX, completeBuffer, completeBilibili, syncBuffer, forgetBuffer, checkWechat, bufferImage,
   disconnect, enqueue, releasePlan, releaseGenerated, action, handoff, start, stop };

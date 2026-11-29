@@ -274,3 +274,6 @@
 .pub-social-job { border-top: 1px solid var(--rule); padding: 10px 0; overflow-wrap: anywhere; }
 .pub-social-targets { display: grid; gap: 6px; border: 1px solid var(--rule); margin: 12px 0; }
 .pub-social-callback { overflow-wrap: anywhere; }
+.pub-social-dialog [hidden] {
+  display: none;
+}

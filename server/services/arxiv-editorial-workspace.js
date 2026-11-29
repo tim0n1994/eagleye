@@ -7,7 +7,7 @@ const { composeEdition, validateEdition, writeDate, ARTICLE_CITATION_ERROR } = r
 const { diagram, publishingDraft, publicationZIP } = require('./arxiv-editorial-output');
 const { prepareImageUpload } = require('./publishing-media');
 const { renderCard, renderWechat } = require('./publishing-render');
-const { getVoiceState } = require('./publishing');
+const { generationVoice } = require('./publishing');
 
 const DATE = /^\d{4}-\d\d-\d\d$/;
 const SLOT = /^(?:x|wechat|card-[0-5])$/;
@@ -209,20 +209,21 @@ async function upload(user, date, id, slot, body) {
   return { ok: true };
 }
 
-async function generate(user, date, finish) {
+async function generate(user, date, finish, stylePreset) {
   const { candidates, background } = await inputs(date);
   if (jobs.has(user)) fail(409, '已有一期在生成，请等待完成。');
   const state = workspace(user, date);
   const selection = state.selection ?? background?.papers.map(p => p.id) ?? [];
   const chosen = selection.map(id => candidates.find(candidate => candidate.arxiv_id === id));
   if (!chosen.length || chosen.some(candidate => !candidate)) fail(400, '请先为本期选择一至三篇论文。');
+  const voice = generationVoice(user, stylePreset);
   const job = { date, phase: '正在读取论文原文' };
   store(user, date, { ...state, error: '', releaseMessage: '', generating: true });
   jobs.set(user, job);
   const id = randomUUID();
   void (async () => {
     try {
-      const draft = await composeEdition(chosen, { angle: state.angle, notes: state.notes, voice: getVoiceState(user), userId: user, onStatus: rows => {
+      const draft = await composeEdition(chosen, { angle: state.angle, notes: state.notes, voice, stylePreset, userId: user, onStatus: rows => {
         const { stage, issue } = rows[0] || {};
         if (issue) console.info('arXiv editorial repair:', date, stage, issue);
         job.phase = ({

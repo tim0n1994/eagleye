@@ -323,9 +323,10 @@ export async function renderArxivEditorial() {
     if (completed && !state.release_message) status('新稿件已生成，可从「稿件版本」切换。');
   }
 
-  async function generateEdition(release) {
+  async function generateEdition(release, stylePreset) {
     await save();
-    const data = await request(query('/generate', { date: state.date }), { method: 'POST', ...(release ? { body: { release } } : {}) });
+    const data = await request(query('/generate', { date: state.date }), { method: 'POST',
+      ...(release || stylePreset ? { body: { release, style_preset: stylePreset || undefined } } : {}) });
     state.busy = true;
     state.error = '';
     state.release_message = '';
@@ -481,7 +482,7 @@ export async function renderArxivEditorial() {
     void run(async () => {
       if (action === 'save') { await save(); status('修改已保存。'); }
       if (action === 'generate') await generateEdition();
-      if (action === 'generate-release') await openSocial({ generate: generateEdition });
+      if (action === 'generate-release') await openSocial({ generate: generateEdition, sourceCount: state.selection.length, paperStyle: true });
       if (action === 'download') {
         status('正在打包三个平台的文稿和配图…');
         const blob = await downloadPackage();

@@ -71,15 +71,24 @@
 
 「个人创作」「每日 arXiv 精选」与「发布与账号」向已验证邮箱的 Eagleye 用户开放。稿件、连接凭据和发布回执按用户隔离。
 
-1. **X** 在「连接 X · Buffer 免费版」点「通过 Buffer 授权」，使用本人的 Buffer 账号。如果还没有 X 频道，点「打开 Buffer 连接 X」，以准备发帖的 X 账号登录和确认，返回 Eagleye 点「同步 X 频道」。已有频道会随授权一起同步。站点启用了共用 OAuth 时，日常用户可直接授权。未启用共用 OAuth 的部署可使用个人 Buffer API Key。
+1. **X 和 LinkedIn** 在「连接 X 或 LinkedIn · Buffer 免费版」点「通过 Buffer 授权」，使用本人的 Buffer 账号。在 Buffer 添加对应频道后，返回 Eagleye 点「同步 X / LinkedIn 频道」。LinkedIn 可发布单条图文，发布前可修改正文。已有频道会随授权一起同步。站点启用了共用 OAuth 时，日常用户可直接授权。未启用共用 OAuth 的部署可使用个人 Buffer API Key。
 2. **微信公众号** 在微信公众平台的「设置与开发」找到公众号 AppID、AppSecret 和 IP 白名单。只需填写 AppID 和 AppSecret，备注名可选。如果收到 `40164`，把微信返回的 Eagleye 出口 IP 加入白名单后重新验证。连接后可以再次验证草稿箱查询和已发布列表查询。首次可存入草稿箱核对排版，之后具备发布接口权限的账号可以直接提交。若微信允许存草稿但拒绝发表，发布记录会保留草稿，并提供公众号后台入口。
-3. **小红书** 填本人账号的昵称或备注，选择该发布目标生成图文。到「发布记录」复制标题、正文和话题，下载有编号的图卡，打开官方创作服务平台，用本人账号上传并确认。发完可回填笔记链接。小红书开放平台的 `write_notes` 目前仍在规划，分享开放平台也暂停新接入。
+3. **小红书** 填本人账号的昵称或备注，选择该发布目标生成图文。手机浏览器支持文件分享时，在「发布记录」点「分享图卡到小红书 App」，在系统菜单选择小红书并在 App 内确认。如果系统或 App 只接收图片，可复制标题、正文和话题。桌面用户可下载原有图文包。分享成功只表示素材已移交，发完可回填笔记链接。小红书开放平台的 `write_notes` 目前仍在规划，分享开放平台也暂停新接入。
+4. **B 站专栏** 站点配置获批应用后，点「授权自己的 B 站账号」，提交时选择平台返回的子分类。支持图文专栏投稿。平台受理后会显示审核状态入口，作者可在 B 站看到稿件公开后回到 Eagleye 确认。
 
-选材后可点「生成并发布」，也可先生成，审稿后点「发布当前稿件」。确认前勾选自己的目标账号。公众号和 X 可以立即提交或定时提交，时间按使用设备的时区解释。发布记录区分平台受理、正式发布、草稿箱与图文交接。遇到平台写入结果未知时，先在平台后台核对已有回执。
+选材和批注后点「生成并发布」，依次选本次的写作风格、发布渠道和发布时间。每次选择的风格跟随这份稿件，写作偏好中的默认值仍供后续使用。也可以先生成，审稿后点「发布当前稿件」。自动渠道可立即或定时提交，时间按使用设备所在时区解释。小红书交接生成完即可操作。发布记录区分平台受理、正式发布、草稿箱与图文交接。遇到平台写入结果未知时，先在平台后台核对已有回执。
 
-部署时应用 `061_social_publishing.sql` 与 `062_publishing_buffer.sql`，在服务器的私有配置中设置 `EAGLEYE_PUBLISHING_CREDENTIAL_KEY`（首次用 `openssl rand -base64 32` 生成，备份并长期保留）与 `EAGLEYE_PUBLISHING_PUBLIC_URL`（网站 HTTPS origin）。用户凭据以所有者绑定的 AES-256-GCM 密文存储。
+部署时应用发布数据库迁移至 `063_publishing_channels.sql`，在服务器的私有配置中设置 `EAGLEYE_PUBLISHING_CREDENTIAL_KEY`（首次用 `openssl rand -base64 32` 生成，备份并长期保留）与 `EAGLEYE_PUBLISHING_PUBLIC_URL`（网站 HTTPS origin）。用户凭据以所有者绑定的 AES-256-GCM 密文存储。
 
 Buffer OAuth 可选配置为 `EAGLEYE_PUBLISHING_BUFFER_CLIENT_ID` 与 `EAGLEYE_PUBLISHING_BUFFER_CLIENT_SECRET`。在 Buffer「Settings → API → App Clients」创建 Private Client，勾选 `account:read`、`posts:read`、`posts:write`，授权时同时请求 `offline_access`。回调地址为网站 HTTPS origin 加 `/api/publishing/social/buffer/return`。直连 X 回调路径为 `/api/publishing/social/x/return`。Buffer 通过限时签名 URL 读取此次提交的配图，其他稿件和原始工作区接口需要登录。
+
+B 站开放平台应用需要通过审核，开通 `USER_INFO`（用户公开资料）与 `ATC_BASE`（专栏稿件管理），在站点私有配置中填写 `EAGLEYE_PUBLISHING_BILIBILI_CLIENT_ID` 和 `EAGLEYE_PUBLISHING_BILIBILI_APP_SECRET`。登记回调 `/api/publishing/social/bilibili/return` 的完整 HTTPS 地址。
+
+实现参考
+
+- 社区的手机分享实践把图片文件交给系统菜单。Eagleye 先从当次图文包预取图卡，再在用户点击时调用 Web Share API，避免异步读文件消耗分享所需的手势。平台登录和最后确认由用户在 App 内完成。 [开源参考](https://github.com/tlk2367926823-ship-it/23) · [Web Share API](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/share)
+- 社区的小红书浏览器工具依赖已登录的创作者后台，适用于可控制浏览器的本地流程。独立的创作中台直接保管各用户的登录态会增加会话维护与账号隔离成本。 [xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp)
+- B 站开放平台提供官方签名参考和专栏投稿接口。应用授权、审核回执与公开状态分别处理。 [签名参考](https://github.com/bilibili-openplatform/SignatureAlgorithm_DotnetDemo) · [专栏投稿](https://open.bilibili.com/doc/4/b14b77b6-8889-8c8b-2e83-17c5a4c550fb)
 
 官方参考
 
