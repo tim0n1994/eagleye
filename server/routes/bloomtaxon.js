@@ -5,6 +5,7 @@ const { MAX_ENCODED_BYTES, decodePdf, validatePdf } = require('../services/bloom
 const { insertEntry, insertDigest } = require('../services/bloomtaxon-feed-store');
 const topics = require('../services/bloomtaxon-topics');
 const research = require('../services/bloomtaxon-research');
+const ecosystem = require('../services/bloomtaxon-ecosystem');
 
 const LIST = '/api/bloomtaxon';
 const INGEST = '/api/bloomtaxon/ingest';
@@ -195,7 +196,9 @@ async function handleResearch(req, res, parsed, { env, getUser, db, preview }) {
   const conn = db();
   if (!conn) return reply(req, res, 503, { error: 'Radar unavailable' });
   if (!trigger && ['GET', 'HEAD'].includes(req.method)) {
-    return reply(req, res, 200, runMode === 'off' ? { mode: 'off' } : topics.list(conn, Date.now(), runMode));
+    return reply(req, res, 200, runMode === 'off' ? { mode: 'off' } : {
+      ...topics.list(conn, Date.now(), runMode), ecosystem: ecosystem.latest(conn),
+    });
   }
   if (runMode === 'off') return hidden();
   if (req.method !== 'POST' && (trigger || req.method !== 'PATCH')) {

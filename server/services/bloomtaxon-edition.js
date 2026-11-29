@@ -43,12 +43,14 @@ async function renderEdition(day, findings, env = process.env) {
       + 'article{break-inside:avoid;border-top:1px solid #9caea4;padding:11pt 0}p{line-height:1.45}small{color:#365949}'
       + 'a{color:#245441;overflow-wrap:anywhere}li{padding:2pt 0}</style>'
       + '<body><header><small>PRIVATE BRIEFING · 09:00 ASIA/SHANGHAI</small>'
-      + '<h1>BloomTaxon Morning Brief</h1><p>Edition ' + e(day) + ' · ' + findings.length + ' verified developments</p></header>'
+      + '<h1>BloomTaxon Morning Brief</h1><p>Edition ' + e(day) + ' · ' + findings.length + ' evidence-backed findings</p></header>'
       + findings.map((item, index) => '<article><h2>' + (index + 1) + '. ' + e(item.title) + '</h2>'
-        + '<small>Official publication ' + e(item.official_date) + ' · First found ' + e(item.first_found)
+        + '<small>' + (item.official_date ? 'Official publication ' + e(item.official_date) + ' · ' : '')
+        + (item.freshness && item.freshness !== 'development' ? 'Landscape evidence · Checked ' : 'First found ') + e(item.first_found)
         + (item.event_date ? ' · Event date ' + e(item.event_date) : '') + '</small>'
         + '<p><strong>Facts.</strong> ' + e(item.facts) + '</p><p><strong>Why it matters.</strong> ' + e(item.impact)
-        + '</p><p><strong>Next step.</strong> ' + e(item.next) + '</p><ul>'
+        + '</p><p><strong>Next step.</strong> ' + e(item.next) + '</p>'
+        + (item.gap ? '<p><strong>What is uncertain.</strong> ' + e(item.gap) + '</p>' : '') + '<ul>'
         + item.sources.map(source => '<li><a href="' + e(source.url) + '">' + e(source.label) + '</a></li>').join('')
         + '</ul></article>').join('') + '</body></html>';
     const htmlPath = path.join(dir, 'edition.html');
@@ -69,15 +71,22 @@ async function renderEdition(day, findings, env = process.env) {
 
 async function completeEdition(db, now, mode, env, render = renderEdition) {
   const { day, cutoff } = dueEdition(now);
-  if (db.prepare('SELECT 1 FROM bloomtaxon_research_editions WHERE day=?').get(day)
-    || !db.prepare('SELECT 1 FROM bloomtaxon_topics WHERE created_at<? LIMIT 1').get(cutoff)) return;
+  const existing = db.prepare('SELECT entry_count FROM bloomtaxon_research_editions WHERE day=? AND mode=?').get(day,mode);
+  if (existing?.entry_count) return;
+  const cycle = db.prepare('SELECT report FROM bloomtaxon_ecosystem_runs WHERE day=? AND report IS NOT NULL').get(day);
+  if (!cycle && (existing || !db.prepare('SELECT 1 FROM bloomtaxon_topics WHERE created_at<? LIMIT 1').get(cutoff))) return;
   const records = db.prepare('SELECT record FROM bloomtaxon_research_events WHERE mode=? AND found_at>=? AND found_at<? '
     + 'ORDER BY found_at DESC LIMIT 30').all(mode, cutoff - DAY, cutoff).map(row => JSON.parse(row.record));
   const ranks = ['funding', 'pilot', 'competitor', 'research', 'beijing'];
-  const items = records.sort((a, b) => ranks.indexOf(a.focus) - ranks.indexOf(b.focus)).slice(0, 8);
+  const landscape = cycle ? JSON.parse(cycle.report).findings : [];
+  const items = [...records.sort((a, b) => ranks.indexOf(a.focus) - ranks.indexOf(b.focus)).slice(0, 3), ...landscape].slice(0, 8);
+  if (existing && !items.length) return;
   const pdf = items.length ? await render(day, items, env) : null;
   return db.transaction(() => {
-    const inserted = db.prepare('INSERT INTO bloomtaxon_research_editions VALUES (?,?,?,?,?) ON CONFLICT(day) DO NOTHING')
+    const inserted = db.prepare('INSERT INTO bloomtaxon_research_editions VALUES (?,?,?,?,?) ON CONFLICT(day) DO UPDATE SET '
+      + 'pdf=excluded.pdf,entry_count=excluded.entry_count,completed_at=excluded.completed_at '
+      + 'WHERE bloomtaxon_research_editions.entry_count=0 AND excluded.entry_count>0 '
+      + 'AND bloomtaxon_research_editions.mode=excluded.mode')
       .run(day, mode, mode === 'shadow' ? pdf : null, items.length, now);
     if (inserted.changes && pdf && mode === 'publish') {
       const sources = [...new Map(items.flatMap(item => item.sources).map(source => [source.url, source])).values()].slice(0, 20);

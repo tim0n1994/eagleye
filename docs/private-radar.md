@@ -64,10 +64,24 @@ and same-origin embedding. Feed lists carry only a `has_pdf` flag for PDFs.
 
 ## Active tracking
 
-The private tab accepts a short topic, optional conditions, a focus, check
-frequency and end date. A committed submission wakes the server worker.
-The worker retries interrupted leases after five minutes and revisits
-official sources without a browser or a follow-up request from Sage.
+The private tab opens with BloomTaxon's decision cards and first-party
+evidence. The server starts the first ecosystem cycle automatically. Each
+subsequent Beijing day it selects an agenda from the project mandate and
+previous evidence at 06:00 or the next available heartbeat. A persistent
+lease prevents duplicate runs and allows recovery after an interruption.
+The ecosystem cycle uses the existing Eagleye model route. It searches
+Google News RSS in Chinese and English using short public research queries,
+then reads first-party directories and related documents. Search results
+remain leads. Government, university and registered first-party pages can
+support a decision card after literal evidence validation.
+
+Each card distinguishes the observed facts, implications for BloomTaxon,
+a next step and an unresolved question. Older cases and standing mechanisms
+are labeled as landscape evidence. Verified dated updates continue through
+the existing watch worker. The ecosystem cycle schedules its own follow-ups
+in five lanes, including funding, Beijing pilots, competitors, partners and
+real research. The manually submitted topic and trigger contracts remain
+available for explicit investigations.
 
 The default directory covers Beijing education notices, Beijing science and
 technology funding and research notices, and the CodeAI newsroom. Coverage is
@@ -90,9 +104,9 @@ require human review. Unreachable checks remain visible in tracking status.
 Set EAGLEYE_BLOOMTAXON_RESEARCH_MODE=shadow for production comparison.
 Findings and shadow editions are available only inside the two-reader private
 tab. The official Feed continues to accept the existing Sage writes. At
-09:00 Asia/Shanghai, the worker compiles verified findings from the preceding
-24 hours into a numbered English PDF. A window without verified findings
-does not produce a PDF. Rendering uses the locally installed Chromium
+09:00 Asia/Shanghai, the worker compiles verified developments from the
+preceding 24 hours and the day's evidence-backed analysis into a numbered
+English PDF when there are findings. Rendering uses the locally installed Chromium
 command configured by EAGLEYE_BLOOMTAXON_CHROME and the existing Poppler
 validation. The absent or off setting disables tracking, leaving the existing
 Feed available.

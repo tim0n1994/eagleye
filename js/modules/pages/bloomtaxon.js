@@ -5,145 +5,128 @@ function el(tag, text, parent) {
   return node;
 }
 
-function renderTracking(pane) {
+const LANES = {
+  pilot: '北京试点', funding: '资金与资助', competitor: '竞品与渠道', partner: '合作伙伴', research: '真实研究',
+};
+const PRIORITY = { act: '优先推进', watch: '继续核查', benchmark: '值得对照' };
+const FRESHNESS = { standing: '现有机会或机制', development: '近期变化', past_example: '已有案例' };
+
+function addLink(parent, label, href) {
+  let url;
+  try { url = new URL(href); } catch { return; }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return;
+  const link = el('a', label, parent);
+  link.href = url.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+}
+
+function renderInsight(parent, item) {
+  const card = el('article', '', parent);
+  card.className = 'bloom-insight';
+  const labels = [LANES[item.lane], PRIORITY[item.priority], FRESHNESS[item.freshness]].filter(Boolean);
+  if (labels.length) el('p', labels.join(' · '), card).className = 'bloom-eyebrow';
+  el('h3', item.title, card);
+  const claims = [['Facts', item.facts], ['BloomTaxon’s angle', item.impact], ['Next step', item.next], ['What is uncertain', item.gap]];
+  for (const [name, value] of claims) {
+    if (!value) continue;
+    const text = el('p', '', card);
+    el('strong', name + '. ', text);
+    text.append(value);
+  }
+  const detail = el('details', '', card);
+  el('summary', '查看原文证据', detail);
+  if (Array.isArray(item.evidence)) {
+    for (const source of item.evidence) {
+      const quote = el('blockquote', source.quote, detail);
+      addLink(quote, source.label + (source.published ? ' · ' + source.published : ''), source.url);
+    }
+  } else {
+    for (const claim of item.claims || []) el('blockquote', claim.quote, detail);
+    for (const source of item.sources || []) addLink(detail, source.label, source.url);
+  }
+}
+
+function renderResearch(pane) {
   const panel = el('section', '', pane);
-  panel.className = 'bloom-tracking';
-  panel.hidden = true;
-  el('h2', '主动追踪', panel);
-  const form = el('form', '', panel);
-  const input = (label, name, max, required) => {
-    const wrapper = el('label', label, form);
-    const field = el('input', '', wrapper);
-    Object.assign(field, { name, maxLength: max, required });
-    return field;
-  };
-  const topic = input('追踪主题', 'topic', 180, true);
-  topic.placeholder = '例如，北京中小学 AI 科研试点';
-  const scope = input('关注条件（可选）', 'scope', 320, false);
-  scope.placeholder = '例如，10–14 岁可参加，优先查看准入条件';
-  const options = el('div', '', form);
-  options.className = 'bloom-track-options';
-  const select = (label, choices) => {
-    const wrapper = el('label', label, options);
-    const field = el('select', '', wrapper);
-    for (const [value, text] of choices) el('option', text, field).value = value;
-    return field;
-  };
-  const focus = select('方向', [['beijing', '北京动态'], ['funding', '资助'], ['pilot', '学校与场馆试点'],
-    ['research', '研究课题'], ['competitor', '直接竞品']]);
-  const cadence = select('频率', [[6, '每 6 小时'], [3, '每 3 小时'], [24, '每天']]);
-  const duration = select('追踪期限', [[14, '14 天'], [7, '7 天'], [30, '30 天']]);
-  const add = el('button', '开始追踪', form);
-  const feedback = el('p', '', panel);
-  feedback.setAttribute('role', 'status');
-  const status = el('div', '', panel);
+  panel.className = 'bloom-research';
+  el('h2', '今日生态判断', panel);
+  const state = el('p', '正在读取研究进度…', panel);
+  state.setAttribute('role', 'status');
+  const result = el('div', '', panel);
+  const dateTime = new Intl.DateTimeFormat('zh-CN', { timeZone:'Asia/Shanghai', month:'2-digit', day:'2-digit',
+    hour:'2-digit', minute:'2-digit', hour12:false });
   let snapshot;
   let controller;
-
-  async function request(method, body, signal) {
-    const response = await fetch('/api/bloomtaxon/topics', { method, credentials: 'same-origin', cache: 'no-store', signal,
-      ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
-    if (response.status === 429) throw new Error('追踪主题已达上限，请等现有追踪结束。');
-    if (!response.ok) throw new Error('暂时无法处理追踪请求，请重试。');
-    return response.json();
-  }
 
   async function refresh() {
     controller?.abort();
     controller = new AbortController();
     const { signal } = controller;
     try {
-      const data = await request('GET', null, AbortSignal.any([signal, AbortSignal.timeout(10000)]));
+      const response = await fetch('/api/bloomtaxon/topics', {
+        credentials:'same-origin', cache:'no-store', signal:AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+      });
+      if (!response.ok) throw new Error('Radar unavailable');
+      const data = await response.json();
       if (!panel.isConnected || signal.aborted) return;
       panel.hidden = data.mode === 'off';
-      const next = JSON.stringify(data);
-      if (panel.hidden || next === snapshot) return;
-      snapshot = next;
-      status.replaceChildren();
-      if (data.mode === 'shadow') el('p', '影子运行中。下方核验结果与正式 Feed 分开。', status);
-      const time = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit', hour12: false });
-      for (const item of data.topics) {
-        const row = el('div', '', status);
-        row.className = 'bloom-topic';
-        el('strong', item.topic, row);
-        if (item.scope) el('p', item.scope, row);
-        const last = item.last_result;
-        const ended = item.ends_at <= Date.now();
-        const state = ended ? '已到期' : item.paused ? '已暂停' : item.running ? '正在核验' : !last ? '等待首轮' :
-          last.state === 'unavailable' ? '来源暂不可用' : last.model_unavailable ? '部分核验待模型重试' :
-            last.state === 'partial' ? '部分来源暂不可用' :
-            last.new_findings ? '本轮核实 ' + last.new_findings + ' 条' : '本轮无新增已核实线索';
-        el('p', state + (!ended && !item.paused && !item.running ? ' · 下次 ' + time.format(item.due_at) : ''), row);
-        if (last?.coverage?.length) {
-          el('p', last.coverage.map(entry => entry.source + ' · ' + (entry.state === 'checked' ? '已检查' : '未连通')).join(' / '), row);
-        }
-        if (!ended) {
-          const button = el('button', item.paused ? '继续' : '暂停', row);
-          button.onclick = async () => {
-            button.disabled = true;
-            try {
-              await request('PATCH', { id: item.id, paused: !item.paused }, AbortSignal.timeout(10000));
-              await refresh();
-            } catch (error) {
-              feedback.textContent = error.message;
-              button.disabled = false;
-            }
-          };
-        }
+      if (panel.hidden) return;
+      const { current, report, supported } = data.ecosystem || {};
+      const latest = JSON.stringify([data.mode, current, report, supported, data.findings, data.editions]);
+      if (latest === snapshot) return;
+      snapshot = latest;
+      const activity = current?.state === 'running' ? '正在检索和核验' : current?.state === 'unavailable'
+        ? '本轮来源暂不可用' : current?.state === 'partial' ? '本轮覆盖有限'
+          : current?.state === 'ready' ? '本轮已完成' : '等待后台启动首轮研究';
+      state.textContent = activity + (current?.finished_at ? ' · ' + dateTime.format(current.finished_at) + ' 北京时间' : '')
+        + (data.mode === 'shadow' ? ' · 影子运行' : '');
+      result.replaceChildren();
+      const readable = supported || report;
+      if (readable?.findings?.length) {
+        if (readable.day !== current?.day) el('p', '最近一次有证据的判断 · ' + readable.day, result);
+        const priority = ['act', 'watch', 'benchmark'];
+        [...readable.findings].sort((a,b) => priority.indexOf(a.priority) - priority.indexOf(b.priority))
+          .forEach(item => renderInsight(result, item));
+      } else if (current?.state !== 'running') {
+        el('p', '本轮暂未形成通过原文核验的判断。', result);
       }
-      for (const finding of data.findings) {
-        const card = el('article', '', status);
-        el('h3', finding.title, card);
-        el('p', finding.facts, card);
-        el('p', 'Why it matters. ' + finding.impact, card);
-        el('p', 'Next step. ' + finding.next, card);
-        const evidence = el('details', '', card);
-        el('summary', '原文证据', evidence);
-        for (const claim of finding.claims) {
-          el('blockquote', claim.quote, evidence);
-        }
-        for (const source of finding.sources) {
-          const link = el('a', source.label, card);
-          link.href = source.url;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-        }
+      if (data.findings?.length) {
+        el('h3', '核实后的近期变化', result);
+        for (const item of data.findings) renderInsight(result, item);
       }
-      for (const edition of data.editions.filter(item => item.has_pdf)) {
-        const details = el('details', '', status);
-        details.className = 'bloom-pdf-preview';
-        el('summary', edition.day + ' · 预览影子晨报', details);
-        const url = '/api/bloomtaxon/shadow-pdf?' + new URLSearchParams({ day: edition.day });
-        el('a', '下载 PDF', details).href = url + '&download=1';
-        details.addEventListener('toggle', () => {
-          if (!details.open || details.querySelector('iframe')) return;
-          const frame = el('iframe', '', details);
+      for (const edition of (data.editions || []).filter(item => item.has_pdf)) {
+        const preview = el('details', '', result);
+        preview.className = 'bloom-pdf-preview';
+        el('summary', edition.day + ' · 预览影子晨报', preview);
+        const url = '/api/bloomtaxon/shadow-pdf?' + new URLSearchParams({ day:edition.day });
+        el('a', '下载 PDF', preview).href = url + '&download=1';
+        preview.addEventListener('toggle', () => {
+          if (!preview.open || preview.querySelector('iframe')) return;
+          const frame = el('iframe', '', preview);
           frame.title = edition.day + ' BloomTaxon Morning Brief';
           frame.src = url;
         });
       }
+      if (report) {
+        const coverage = el('details', '', result);
+        el('summary', '本轮研究方向与来源覆盖', coverage);
+        el('p', report.coverage.searches + ' 次公开检索成功 · 筛到 ' + (report.coverage.candidate_hits || 0)
+          + ' 条候选 · 核对 ' + report.coverage.readable + ' 份原文', coverage);
+        const agenda = el('ul', '', coverage);
+        for (const item of report.plan) el('li', (LANES[item.lane] || '') + ' · ' + item.query, agenda);
+        if (report.coverage.sources.length) el('p', report.coverage.sources.join(' / '), coverage);
+        if (report.coverage.unavailable.length) el('p', '暂不可用 · ' + report.coverage.unavailable.join(' / '), coverage);
+        if (report.leads.length) {
+          el('h4', '待核实的外部线索', coverage);
+          const list = el('ul', '', coverage);
+          for (const lead of report.leads) addLink(el('li', '', list), lead.title, lead.url);
+        }
+      }
     } catch {
-      // Preserve the current panel during transient refresh failures.
+      if (!snapshot && !signal.aborted) state.textContent = '研究状态暂不可用。';
     }
   }
-
-  form.onsubmit = async event => {
-    event.preventDefault();
-    add.disabled = true;
-    feedback.textContent = '';
-    try {
-      await request('POST', { topic: topic.value.trim(), scope: scope.value.trim(), focus: focus.value,
-        hours: Number(cadence.value), days: Number(duration.value) }, AbortSignal.timeout(10000));
-      form.reset();
-      feedback.textContent = '已保存，后台开始搜索。';
-      await refresh();
-    } catch (error) {
-      feedback.textContent = error.message;
-    } finally {
-      add.disabled = false;
-    }
-  };
   refresh();
   return refresh;
 }
@@ -156,8 +139,8 @@ export function renderBloomTaxon() {
   root.replaceChildren(pane);
   el('p', '私有工作区 · 北京时间', pane).className = 'bloom-eyebrow';
   el('h1', 'BloomTaxon 生态雷达', pane);
-  el('p', '核实后的生态快讯与每日晨报。', pane);
-  const refreshTracking = renderTracking(pane);
+  const refreshResearch = renderResearch(pane);
+  el('h2', '正式快讯与晨报', pane);
   const controls = el('div', '', pane);
   controls.className = 'bloom-controls';
   const feed = el('div', '', pane);
@@ -253,7 +236,7 @@ export function renderBloomTaxon() {
   const tick = () => {
     if (document.hidden || !pane.isConnected) return;
     show(currentKind, true);
-    refreshTracking();
+    refreshResearch();
   };
   const timer = window.setInterval(tick, 30_000);
   document.addEventListener('visibilitychange', tick);

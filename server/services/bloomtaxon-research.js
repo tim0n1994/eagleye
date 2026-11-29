@@ -4,6 +4,7 @@ const { fetchDocuments, findCandidates } = require('./bloomtaxon-research-source
 const { verifyCandidate, identifier, signature, materiallyChanged } = require('./bloomtaxon-evidence');
 const { insertEntry } = require('./bloomtaxon-feed-store');
 const { beijingDay, findingBody, completeEdition } = require('./bloomtaxon-edition');
+const ecosystem = require('./bloomtaxon-ecosystem');
 
 function recordChanges(db, topic, changes, result, now, runMode) {
   return db.transaction(() => {
@@ -99,6 +100,12 @@ async function tick() {
   try {
     const db = getDB();
     if (!db) return;
+    const study = await ecosystem.runDaily(db);
+    if (study) {
+      console.info('[BloomTaxon] Ecosystem cycle', study.state, 'planner', study.planner,
+        'searches', study.coverage.searches, 'sources', study.coverage.readable,
+        'decision cards', study.findings, 'model', study.modelAvailable ? 'completed' : 'unavailable');
+    }
     const topic = claim(db, Date.now());
     if (topic) {
       const result = await checkTopic(db, topic, process.env, Date.now);
