@@ -60,7 +60,7 @@ function mimeType(ext) {
 // downloadable without auth, so static serving is restricted to the asset
 // surface index.html actually references. Add a path here to make it public.
 const PUBLIC_DIRS = ['/css/', '/js/', '/icons/'];
-const PUBLIC_FILES = new Set(['/index.html', '/manifest.json', '/sw.js', '/favicon.ico']);
+const PUBLIC_FILES = new Set(['/index.html', '/privacy.html', '/manifest.json', '/sw.js', '/favicon.ico']);
 
 function isPublicAsset(p) {
   return PUBLIC_FILES.has(p) || PUBLIC_DIRS.some((dir) => p.startsWith(dir));
@@ -645,7 +645,9 @@ async function handleRequest(req, res) {
     }
 
     // --- Serve HTML pages for SPA routing ---
-    if (pathname === '/' || !path.extname(pathname)) {
+    if (pathname === '/privacy' || pathname === '/privacy-policy') {
+      serveStatic(res, '/privacy.html', req);
+    } else if (pathname === '/' || !path.extname(pathname)) {
       serveStatic(res, '/index.html', req);
     } else {
       serveStatic(res, pathname, req);

@@ -101,7 +101,7 @@ function renderFooter() {
         <a href="/system-status">${t('nav.system_status')}</a>
         <a href="/help">${t('footer.about')}</a>
         <a href="/help">${t('footer.faq')}</a>
-        <a href="/help">${t('footer.privacy')}</a>
+        <a href="/privacy" target="_blank" rel="noopener">${t('footer.privacy')}</a>
         <a href="/help">${t('footer.terms')}</a>
       </div>
       <div class="footer-group">

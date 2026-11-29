@@ -33,7 +33,7 @@ export async function renderHelp(_params) {
     { q: 'Eagleye 是什么？', a: '一个面向 AI、开发者、创业者的个人信息过滤引擎。从 19 个信息源抓取，用 LLM 生成中文知识卡片，多维 alpha 评分，跨源故事聚合，个性化过滤。' },
     { q: '如何个性化我的信息流？', a: '收藏条目、订阅实体（在轨迹页）、设置信号类型权重（/lens）。系统会从你的行为派生兴趣画像，For-You 页面据此重排。' },
     { q: 'alpha 分数是什么？', a: '多维信号评分：0.25×论题匹配 + 0.20×新颖度 + 0.15×可行动性 + 0.15×跨源 + 0.10×源质量 + 0.10×速度。≥0.85 是顶层 standout。' },
-    { q: '数据存在哪里？', a: '全部在本地 SQLite（eagleye.db）。不上传你的阅读/收藏行为到任何服务器。LLM 调用走你配置的端点。' },
+    { q: '数据存在哪里？', a: 'Eagleye 网站在服务端保存账户、收藏、创作草稿等数据。主题和语言等偏好可保存在浏览器。模型与渠道的数据处理方式见隐私政策。' },
     { q: '如何自动同步？', a: '在 设置 → 定时调度 开启，每天定时跑 FULL_PIPELINE（抓取→富集→评分→图谱→简报）。' },
     { q: '如何搜索？', a: '按 / 键或访问 /search。FTS5 全文搜索覆盖标题+摘要，中英文都支持。' },
     { q: 'Discover 页面是什么？', a: '/discover 可按类型浏览全部跟踪实体（公司、模型、仓库等），并按加速度、增长、突发度或 z-score 排序。' },
@@ -43,7 +43,7 @@ export async function renderHelp(_params) {
     { q: 'What is Eagleye?', a: 'A personal information filtering engine for AI, developers, and founders. It scrapes 19 sources, generates Chinese knowledge cards via LLM, multi-dimensional alpha scoring, cross-source story clustering, and personalization.' },
     { q: 'How do I personalize my feed?', a: 'Save items, subscribe to entities (on trajectory pages), set signal-type weights (/lens). The system derives an interest profile from your behavior and re-ranks For-You accordingly.' },
     { q: 'What is the alpha score?', a: 'A multi-dimensional signal score: 0.25×thesis + 0.20×novelty + 0.15×actionability + 0.15×cross-source + 0.10×source-quality + 0.10×velocity. ≥0.85 is a top-tier standout.' },
-    { q: 'Where is data stored?', a: 'Everything is local SQLite (eagleye.db). Your reading/saving behavior never leaves your machine. LLM calls go to your configured endpoint.' },
+    { q: 'Where is data stored?', a: 'The hosted Eagleye service stores accounts, saved items and drafts on its server. Browser preferences may be stored locally. The privacy policy explains how model and publishing providers handle data.' },
     { q: 'How do I auto-sync?', a: 'Enable it in Settings → Scheduler to run FULL_PIPELINE daily (fetch→enrich→score→graph→digest).' },
     { q: 'How do I search?', a: 'Press / or visit /search. FTS5 full-text search covers titles+summaries in both English and Chinese.' },
     { q: 'What is the Discover page?', a: '/discover lets you browse all tracked entities by type (company, model, repo, etc.) and sort by acceleration, growth, burst, or z-score.' },
@@ -90,6 +90,7 @@ export async function renderLogin(_params) {
         </form>
         <p class="auth-switch"><a href="/forgot-password" class="auth-link">${zh ? '忘记密码？' : 'Forgot password?'}</a></p>
         <p class="auth-switch">${zh ? '没有账户？' : 'No account?'} <a href="/register" class="auth-link">${zh ? '注册' : 'Register'}</a></p>
+        <p class="auth-switch"><a href="/privacy" target="_blank" rel="noopener" class="auth-link">${t('footer.privacy')}</a></p>
         <div id="authError" class="auth-error"></div>
       </div>
       </div>
@@ -161,6 +162,7 @@ export async function renderRegister(_params) {
           </form>
         </div>
         <p class="auth-switch">${zh ? '已有账户？' : 'Already have an account?'} <a href="/login" class="auth-link">${zh ? '登录' : 'Sign In'}</a></p>
+        <p class="auth-switch"><a href="/privacy" target="_blank" rel="noopener" class="auth-link">${t('footer.privacy')}</a></p>
         <div id="authError" class="auth-error"></div>
       </div>
       </div>
