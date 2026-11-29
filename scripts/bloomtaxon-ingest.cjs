@@ -3,6 +3,7 @@
 // Set the trusted origin and a private local path to a scoped writer key.
 const { readFileSync, statSync } = require('node:fs');
 const INGEST = '/api/bloomtaxon/ingest';
+const PDF_BODY_BYTES = Math.ceil((8 * 1024 * 1024) / 3) * 4 + 64 * 1024;
 async function main() {
   const site = new URL(process.env.EAGLEYE_BLOOMTAXON_ORIGIN || '');
   if (site.protocol !== 'https:' || site.username || site.password || site.pathname !== '/' || site.search || site.hash) {
@@ -13,8 +14,11 @@ async function main() {
   const token = readFileSync(path, 'utf8').trim();
   if (!/^[a-zA-Z0-9_-]{43,128}$/.test(token)) throw new Error('Invalid writer key format');
   const body = readFileSync(0);
-  if (body.length > 64 * 1024) throw new Error('Payload exceeds 64 KiB');
-  const result = await fetch(new URL(INGEST, site), {
+  if (body.length > PDF_BODY_BYTES) throw new Error('Payload is too large');
+  const payload = JSON.parse(body.toString('utf8'));
+  const withPdf = typeof payload?.pdf_base64 === 'string';
+  if (!withPdf && body.length > 64 * 1024) throw new Error('Alert payload exceeds 64 KiB');
+  const result = await fetch(new URL(withPdf ? INGEST + '/pdf' : INGEST, site), {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000), body,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
   });

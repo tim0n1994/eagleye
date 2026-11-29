@@ -336,7 +336,7 @@ async function handleRequest(req, res) {
   console.log(`[${new Date().toISOString()}] ${method} ${pathname.replace(/(\/api\/auth\/keys\/).+$/, '$1[REDACTED]')}`);
 
   try {
-    if (pathname === bloomtaxon.LIST || pathname === bloomtaxon.INGEST) {
+    if (bloomtaxon.routes.has(pathname)) {
       try {
         return await bloomtaxon.handleBloomTaxon(req, res, parsed, { preview: PUBLISHING_PREVIEW });
       } catch {

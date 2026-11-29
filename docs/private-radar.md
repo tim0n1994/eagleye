@@ -22,25 +22,42 @@ there is no public RSS link, reader token or external indexing.
    and `EAGLEYE_BLOOMTAXON_WRITER_FILE` to the 0600 secret file in the producer
    runtime. Do not enable automated delivery before verifying both allowed
    reader accounts, a denied third account, and a writer receipt.
-4. Turn off writing by removing the server hash; turn off reading by removing
-   the member IDs. Migration 064 is additive; don't drop production history
-   during rollback. Clear any reverse-proxy caching on these paths.
+4. Turn off writing by removing the server hash. Turn off reading by removing
+   the member IDs. Migrations 064 and 065 are additive. Keep the original
+   database and previous application release available for rollback.
+5. The Eagleye service needs Poppler `pdfinfo`. If it is outside the service's
+   PATH, set its executable path in `EAGLEYE_BLOOMTAXON_PDFINFO`. PDF parsing runs
+   locally with a bounded input, timeout and output.
 
 ## Producer contract
 
-Run `node scripts/bloomtaxon-ingest.cjs < payload.json`. Send only the
-forwardable body and its public sources, without private chat, attachments,
-account data or credentials. Fields:
+Run `node scripts/bloomtaxon-ingest.cjs < payload.json`. The helper chooses the
+PDF endpoint when `pdf_base64` is present. Both endpoints use the same scoped
+Bearer credential and `Content-Type: application/json`. Send only the approved
+content and its public sources.
 
-- `kind`: `alert` or `digest`
-- `day`: Beijing calendar date, YYYY-MM-DD
-- `title`, `body`: plain text
-- `sources`: HTTP(S) URLs and labels, e.g. an array of `{ "label": "Source", "url": "https://example.org/" }`
-- `key`: SHA-256 hex of the stable alert identity (canonical source URL, entity
-  and specific change). Digests ignore this and key by date.
+| Delivery | Production endpoint | Fields |
+| --- | --- | --- |
+| Alert | `POST /api/bloomtaxon/ingest` | `kind: "alert"`, `day`, `title`, `body`, `sources`, `key` |
+| PDF digest | `POST /api/bloomtaxon/ingest/pdf` | `day`, `title`, `pdf_base64` required. Plain-text `body` and `sources` optional. |
 
-A 201 receipt means created; 200 `already_present` means replay; existing
-content is never silently overwritten. A timeout is not a receipt: repeat
-the same key if delivery remained uncertain. Don't treat a failed Eagleye
-delivery as a failed chat delivery. Keep both outcomes separate. The tab is
-not connected to sitewide collections, recommendations, search or export.
+- `day` is the Beijing calendar date in YYYY-MM-DD. `title` and `body` are
+  limited to 240 and 16,000 characters. `sources` accepts up to 20 HTTP(S)
+  URLs with labels as `{ "label": "Source", "url": "https://example.org/" }`.
+- Alert `key` is the SHA-256 hex of its stable identity (canonical source URL,
+  entity and change). Alert JSON is limited to 64 KiB.
+- `pdf_base64` is the standard padded base64 of a valid PDF without a
+  password, JavaScript or interactive forms. The raw PDF limit is 8 MiB and
+  the JSON request limit is 11,250,348 bytes.
+- A `201 created` receipt means the entry or first PDF is stored. A
+  `200 already_present` receipt means a replay. A digest is keyed by day. If
+  a legacy text digest exists for that date, its first PDF is attached to
+  the same row. Both the digest and PDF are committed together.
+- An oversized request returns `413`. Invalid PDF or text-only digest
+  uploads return `422`. A timeout is an unknown outcome. Retry the same
+  alert key or digest date to fetch its receipt without overwriting content.
+
+The two allowlisted browser sessions can preview a PDF at
+`GET /api/bloomtaxon/digest-pdf?day=YYYY-MM-DD`. Add `&download=1` for an
+attachment. HEAD is also supported. The endpoint uses private cache headers
+and same-origin embedding. Feed lists carry only a `has_pdf` flag for PDFs.

@@ -8,3 +8,14 @@
 .bloom-radar article{padding:1rem 0;border-top:1px solid var(--border,#829089)}
 .bloom-radar article a{display:inline-block;margin:.2em .8em .2em 0}
 .bloom-body{white-space:pre-wrap}
+.bloom-pdf-preview { margin-block: .5rem; }
+.bloom-pdf-preview summary { cursor: pointer; }
+.bloom-pdf-preview iframe {
+  display: block;
+  width: 100%;
+  height: min(68dvh, 780px);
+  margin-block-start: .5rem;
+  border: 1px solid var(--border, #829089);
+  border-radius: 8px;
+  background: #fff;
+}

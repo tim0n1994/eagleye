@@ -22,6 +22,7 @@ export function renderBloomTaxon() {
   let currentKind = '';
   let busy = false;
   let snapshot;
+  let previewDay;
   const kinds = [['', '全部'], ['alert', '快讯'], ['digest', '晨报']];
   const buttons = kinds.map(([kind, label]) => {
     const button = el('button', label, controls);
@@ -61,7 +62,34 @@ export function renderBloomTaxon() {
         const card = el('article', '', feed);
         el('p', (e.kind === 'digest' ? '晨报' : '快讯') + ' · ' + e.day, card).className = 'bloom-eyebrow';
         el('h2', e.title, card);
-        el('p', e.body, card).className = 'bloom-body';
+        if (e.body) el('p', e.body, card).className = 'bloom-body';
+        if (e.has_pdf) {
+          const pdfUrl = '/api/bloomtaxon/digest-pdf?' + new URLSearchParams({ day: e.day });
+          const download = el('a', '下载 PDF', card);
+          download.href = pdfUrl + '&download=1';
+          const preview = el('details', '', card);
+          preview.className = 'bloom-pdf-preview';
+          el('summary', '预览 PDF', preview);
+          const open = () => {
+            if (!preview.querySelector('iframe')) {
+              const frame = el('iframe', '', preview);
+              frame.title = e.title + ' · PDF';
+              frame.src = pdfUrl;
+            }
+          };
+          if (previewDay === e.day) {
+            preview.open = true;
+            open();
+          }
+          preview.addEventListener('toggle', () => {
+            if (preview.open) {
+              previewDay = e.day;
+              open();
+            } else if (previewDay === e.day) {
+              previewDay = undefined;
+            }
+          });
+        }
         for (const source of e.sources) {
           let url;
           try { url = new URL(source.url); } catch { continue; }
