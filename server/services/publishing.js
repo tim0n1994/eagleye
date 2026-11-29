@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { getDB } = require('../db/connection');
 const { getValue, setValue } = require('../db/user-data');
-const { callWithMetadata } = require('./llm-shared');
+const { callWithMetadata, llmErrorCode } = require('./llm-shared');
 const { getPublishingProvider } = require('./llm-provider');
 const { DEFAULT_STYLE, hasStyle, styleGuide, materialForPlanning, planStyleDraft } = require('./publishing-styles');
 
@@ -23,9 +23,10 @@ const MAX_EXCERPT_CHARS = 8000;
 const MAX_BRIEF_CHARS = 4000;
 const MAX_VOICE_CHARS = 12000;
 const THEMES = new Set(['paper', 'ink', 'mint']);
-// A background job can keep waiting when the gateway retries an upstream.
-// The general pool still applies its own configured request deadline.
 const GENERATION_TIMEOUT_MS = 480000;
+const BODY_ATTEMPT_LIMIT_MS = 400000;
+const BODY_RETRY_RESERVE_MS = 75000;
+const MIN_BODY_RETRY_MS = 60000;
 const GENERATION_MAX_TOKENS = 8192;
 const SOURCE_CONTENT_BUDGET = 48000;
 const MAX_PROMPT_CHARS = 100000;
@@ -38,7 +39,7 @@ function httpError(status, message, code) {
 }
 
 function isHttpError(error) {
-  return Number.isInteger(error && error.statusCode);
+  return Number.isInteger(error?.statusCode) && error.name !== 'LLMError';
 }
 
 function nowISO() {
@@ -333,36 +334,44 @@ function saveVoice(userId, input) {
   return next;
 }
 
+function generatedText(value, label, maxChars) {
+  if (typeof value !== 'string' || !value.trim() || charLength(value) > maxChars) {
+    throw httpError(502, `${label}需要填写 1 至 ${maxChars} 个字符`, 'LLM_INVALID_OUTPUT');
+  }
+  return value;
+}
+
 function validateDraftContent(wechat, xiaohongshu, selectedIds) {
-  if (!isPlainObject(wechat)) throw httpError(502, 'Model output is missing WeChat content', 'LLM_INVALID_OUTPUT');
-  if (!isPlainObject(xiaohongshu)) throw httpError(502, 'Model output is missing Xiaohongshu content', 'LLM_INVALID_OUTPUT');
-  const title = cleanText(wechat.title, 'Generated WeChat title', 100);
-  const summary = cleanText(wechat.summary, 'Generated WeChat summary', 300);
-  const markdown = cleanText(wechat.markdown, 'Generated WeChat article', 30000);
+  if (!isPlainObject(wechat)) throw httpError(502, '缺少公众号稿件对象 wechat', 'LLM_INVALID_OUTPUT');
+  if (!isPlainObject(xiaohongshu)) throw httpError(502, '缺少小红书稿件对象 xiaohongshu', 'LLM_INVALID_OUTPUT');
+  const title = generatedText(wechat.title, '公众号标题', 100);
+  const summary = generatedText(wechat.summary, '公众号摘要', 300);
+  const markdown = generatedText(wechat.markdown, '公众号正文', 30000);
   const articleChars = Array.from(markdown.replace(/\s+/g, '')).length;
   if (articleChars < 80 || articleChars > 1600) {
-    throw httpError(502, 'Generated article length is outside the requested range', 'LLM_INVALID_OUTPUT');
+    throw httpError(502, '公众号正文需要 80 至 1600 个非空白字符', 'LLM_INVALID_OUTPUT');
   }
-  const xhsTitle = cleanText(xiaohongshu.title, 'Generated Xiaohongshu title', 60);
-  const caption = cleanText(xiaohongshu.caption, 'Generated Xiaohongshu caption', 3000);
+  const xhsTitle = generatedText(xiaohongshu.title, '小红书标题', 20);
+  const caption = generatedText(xiaohongshu.caption, '小红书正文', 900);
   if (!Array.isArray(xiaohongshu.tags) || xiaohongshu.tags.length < 1 || xiaohongshu.tags.length > 12) {
-    throw httpError(502, 'Generated Xiaohongshu tags are invalid', 'LLM_INVALID_OUTPUT');
+    throw httpError(502, '小红书需要 1 至 12 个标签', 'LLM_INVALID_OUTPUT');
   }
-  const tags = xiaohongshu.tags.map((tag, index) => cleanText(tag, 'Generated tag ' + (index + 1), 40));
+  const tags = xiaohongshu.tags.map((tag, index) => generatedText(tag, `第 ${index + 1} 个标签`, 40));
   if (!Array.isArray(xiaohongshu.cards) || xiaohongshu.cards.length < 1 || xiaohongshu.cards.length > 6) {
-    throw httpError(502, 'Xiaohongshu output must contain 1 to 6 cards', 'LLM_INVALID_OUTPUT');
+    throw httpError(502, '小红书需要 1 至 6 张图卡', 'LLM_INVALID_OUTPUT');
   }
   const allowedIds = new Set(selectedIds);
   const cards = xiaohongshu.cards.map((card, index) => {
-    if (!isPlainObject(card)) throw httpError(502, 'Generated card ' + (index + 1) + ' is invalid', 'LLM_INVALID_OUTPUT');
-    const cardTitle = cleanText(card.title, 'Generated card ' + (index + 1) + ' title', 40);
-    const cardBody = cleanText(card.body, 'Generated card ' + (index + 1) + ' body', 200);
+    const label = `第 ${index + 1} 张图卡`;
+    if (!isPlainObject(card)) throw httpError(502, label + '需要是一个对象', 'LLM_INVALID_OUTPUT');
+    const cardTitle = generatedText(card.title, label + '标题', 40);
+    const cardBody = generatedText(card.body, label + '正文', 200);
     if (!Array.isArray(card.source_ids)) {
-      throw httpError(502, 'Generated card ' + (index + 1) + ' has no source ids', 'LLM_INVALID_OUTPUT');
+      throw httpError(502, label + '缺少来源数组 source_ids', 'LLM_INVALID_OUTPUT');
     }
     const sourceIds = Array.from(new Set(card.source_ids));
     if (!sourceIds.length || sourceIds.some(id => !allowedIds.has(id))) {
-      throw httpError(502, 'Generated card ' + (index + 1) + ' refers to an unselected source', 'LLM_INVALID_OUTPUT');
+      throw httpError(502, label + '的 source_ids 必须引用本次选中的素材', 'LLM_INVALID_OUTPUT');
     }
     return { title: cardTitle, body: cardBody, source_ids: sourceIds };
   });
@@ -428,7 +437,7 @@ function generationPrompt(input, guide, plan) {
     '3. 用户观点、批注和本次简述决定文章的核心判断。用户指定摘录时，只围绕摘录的事实展开，原文只用于必要背景核对。正文优先于来源摘要，来源摘要优先于AI摘要。作者表达偏好在事实之后。',
     '4. 作者希望呈现好奇、有趣、有自己审美的创新者视角，不固定为AI博主。以真实批注为准，不强行制造幽默或设定口头禅。无批注时，可以明确写出材料能够证成的观察和有边界的推论，不代作者表态或声称亲历。',
     '5. 保留来源主张的确定性：可能、据称、尚未验证不能改成确定因果或已验证结论。标题或摘要级来源要谨慎表述。',
-    '6. 公众号正文为中文 Markdown，通常500-1000字，素材少时允许80字以上的短篇，不凑篇幅。结构服务内容，不硬套小标题。只可引用素材里的URL，导出会附完整来源表。',
+    '6. 公众号正文为中文 Markdown，通常500-1000字，含首段共80至1600个非空白字符。素材少时用短篇。结构服务内容，不硬套小标题。只可引用素材里的URL，导出会附完整来源表。',
     '7. 小红书1-6张图卡，按实际信息量决定，单条简单素材可以只做1张。每张title最多40字、body最多200字，source_ids必须列出支撑这张卡的选中素材id。正文caption最多900字，标题最多20字，标签少而准确，不伪造互动经历。',
     '8. JSON 只输出一个对象，不要 Markdown 代码块或额外文字。',
     '写好初稿后，只在妨碍作者意图、事实或读者理解时使用以下编辑规则。保留作者特有的用词、句段节奏和判断强度。不输出评分或自检过程。',
@@ -458,7 +467,7 @@ function friendlyGenerationError(error) {
     return httpError(502, '模型返回内容没有通过校验，已保留选材，请调整素材或重试。', 'LLM_INVALID_OUTPUT');
   }
   if (/TRUNCATED/i.test(marker)) {
-    return httpError(502, '模型输出被截断，请重试或改用上下文更短的素材。', 'LLM_TRUNCATED');
+    return httpError(502, '模型输出在稿件完成前被截断，选材和批注已保留，可以在原草稿上重试。', 'LLM_TRUNCATED');
   }
   if (['QUEUE_FULL', 'QUEUE_TIMEOUT', 'RATE_LIMIT', 'SHUTDOWN'].includes(error && error.code)) {
     return httpError(503, '模型服务暂时不可用，选材已保留，可以稍后重试。', 'LLM_TEMPORARILY_UNAVAILABLE');
@@ -487,7 +496,7 @@ async function reviewSharpObservation(provider, content, input, options) {
   ].join('\n');
   try {
     const { data } = await callWithMetadata(provider, prompt, { ...options, task: 'general',
-      json: true, temperature: 0.15, maxTokens: 2000 });
+      json: true, jsonObject: true, temperature: 0.15, maxTokens: 2000 });
     if (!Array.isArray(data?.edits)) return { content, review: 'unavailable' };
     if (!data.edits.length) return { content, review: 'checked' };
     const wechat = { ...content.wechat };
@@ -510,55 +519,100 @@ async function reviewSharpObservation(provider, content, input, options) {
       content: validateDraftContent(wechat, content.xiaohongshu, input.sources.map(source => source.id)),
       review: applied === data.edits.length ? 'revised' : 'partial',
     };
-  } catch {
-    return { content, review: 'unavailable' };
+  } catch (error) {
+    return { content, review: 'unavailable', errorCode: llmErrorCode(error) };
+  }
+}
+
+async function generateDraftContent(provider, prompt, draft, sharpObservation, { signal, deadlineAt }) {
+  const selectedIds = draft.sources.map(source => source.id);
+  let attemptPrompt = prompt;
+  for (const attempt of [1, 2]) {
+    signal.throwIfAborted();
+    const started = Date.now();
+    const remaining = deadlineAt - started;
+    if (remaining <= 0) throw Object.assign(new Error('Writing deadline exceeded'), { code: 'TIMEOUT' });
+    // Leave enough time for one compact rewrite only on a long first attempt.
+    const attemptBudget = attempt === 1 && remaining >= BODY_ATTEMPT_LIMIT_MS ? remaining - BODY_RETRY_RESERVE_MS : remaining;
+    const timeoutMs = Math.min(BODY_ATTEMPT_LIMIT_MS, attemptBudget);
+    console.info(`[Publishing] ${draft.id} body attempt=${attempt} requested timeout_ms=${timeoutMs} remaining_ms=${remaining}`);
+    let receivedAt;
+    try {
+      const { data, metadata } = await callWithMetadata(provider, attemptPrompt, {
+        task: 'general', json: true, jsonObject: true, maxTokens: GENERATION_MAX_TOKENS,
+        temperature: attempt === 1 ? 0.7 : 0.3, timeoutMs, signal,
+      });
+      receivedAt = Date.now();
+      const wechat = data?.wechat;
+      const article = sharpObservation && isPlainObject(wechat) ? assembleWechatOpening(wechat) : wechat;
+      const content = validateDraftContent(article, data?.xiaohongshu, selectedIds);
+      const usage = metadata?.usage;
+      const outputTokens = usage?.completion_tokens ?? usage?.output_tokens;
+      const reasoningTokens = usage?.completion_tokens_details?.reasoning_tokens;
+      console.info(`[Publishing] ${draft.id} body attempt=${attempt} valid response_ms=${receivedAt - started} validation_ms=${Date.now() - receivedAt}`
+        + (Number.isSafeInteger(outputTokens) ? ` output_tokens=${outputTokens}` : '')
+        + (Number.isSafeInteger(reasoningTokens) ? ` reasoning_tokens=${reasoningTokens}` : ''));
+      return { content, usedSeparateOpening: article !== wechat };
+    } catch (error) {
+      // Only our own content validators generate field messages. Never include
+      // provider messages, JSON parser excerpts, or response text in the prompt or log.
+      const fieldIssue = receivedAt !== undefined && isHttpError(error) ? error.message : '';
+      const code = signal.aborted ? 'CANCELLED' : fieldIssue ? 'VALIDATION_ERROR' : llmErrorCode(error);
+      const ended = Date.now();
+      console.warn(`[Publishing] ${draft.id} body attempt=${attempt} code=${code} elapsed_ms=${ended - started}`
+        + (fieldIssue ? ` field_issue=${fieldIssue}` : ''));
+      const repairable = ['TIMEOUT', 'TRUNCATED', 'INVALID_JSON', 'EMPTY_RESPONSE', 'VALIDATION_ERROR'].includes(code);
+      if (!repairable || attempt >= 2 || deadlineAt - ended < MIN_BODY_RETRY_MS) {
+        if (fieldIssue) {
+          throw httpError(502, `模型返回的稿件未通过校验（${fieldIssue}），选材和批注已保留。`, 'LLM_INVALID_OUTPUT');
+        }
+        throw error;
+      }
+      attemptPrompt = prompt + '\n上一次未得到完整合规的稿件（' + (fieldIssue || code) +
+        '）。请根据相同素材重新输出完整 JSON。正文以 300–500 字为目标，少量素材可短至 80 字。'
+        + '图卡以 1–3 张为目标，精简摘要和标签，保留事实边界和每张卡的有效 source_ids。';
+    }
   }
 }
 
 async function writeDraftText(userId, draft, timeoutMs) {
-  const deadline = Math.min(Math.max(Number(timeoutMs) || GENERATION_TIMEOUT_MS, 1000), GENERATION_TIMEOUT_MS);
-  const started = Date.now();
+  const budgetMs = Math.min(Math.max(Number(timeoutMs) || GENERATION_TIMEOUT_MS, 1000), GENERATION_TIMEOUT_MS);
+  const deadlineAt = Date.now() + budgetMs;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('GENERATION_TIMEOUT')), deadline + 1000);
+  const timer = setTimeout(() => controller.abort(new Error('GENERATION_TIMEOUT')), budgetMs);
   try {
     const provider = getPublishingProvider();
     if (!provider) throw httpError(503, '模型未配置。请在设置中配置原有 LLM provider/pool。', 'LLM_NOT_CONFIGURED');
     const voice = generationVoice(userId, hasStyle(draft.style_preset, userId) ? draft.style_preset : undefined);
     const guide = styleGuide(voice.style_preset, { userId });
-    const plan = deadline >= 90000 ? await planStyleDraft(provider, guide, materialForPlanning(draft.sources),
-      { angle: draft.brief, signal: controller.signal }) : null;
+    console.info(`[Publishing] ${draft.id} writing route=${provider.isPool ? 'pool' : 'direct'} budget_ms=${budgetMs}`);
+    let plan = null;
+    if (budgetMs >= 90000 && guide.trace.id !== DEFAULT_STYLE) {
+      const planStarted = Date.now();
+      let planFailure = 'invalid_output';
+      plan = await planStyleDraft(provider, guide, materialForPlanning(draft.sources), {
+        angle: draft.brief, signal: controller.signal,
+        onError: error => { planFailure = llmErrorCode(error); },
+      });
+      console.info(`[Publishing] ${draft.id} plan result=${plan ? 'ready' : planFailure} elapsed_ms=${Date.now() - planStarted}`);
+    }
     const prompt = generationPrompt({
       sources: draft.sources,
       brief: draft.brief,
       voice,
     }, guide, plan);
     const reviewEnabled = guide.trace.id === 'funeralai-observer';
-    const reviewReserve = reviewEnabled && deadline >= 180000 ? 45000 : 0;
-    const result = await callWithMetadata(provider, prompt, {
-      json: true,
-      maxTokens: GENERATION_MAX_TOKENS,
-      temperature: 0.7,
-      task: 'general',
-      timeoutMs: Math.max(1000, deadline - (Date.now() - started) - reviewReserve),
-      signal: controller.signal,
-      validate: data => isPlainObject(data) && isPlainObject(data.wechat) && isPlainObject(data.xiaohongshu),
+    const { content, usedSeparateOpening } = await generateDraftContent(provider, prompt, draft, reviewEnabled, {
+      signal: controller.signal, deadlineAt,
     });
-    let content;
-    let usedSeparateOpening = false;
-    try {
-      const { wechat, xiaohongshu } = result.data;
-      const article = reviewEnabled ? assembleWechatOpening(wechat) : wechat;
-      content = validateDraftContent(article, xiaohongshu, draft.sources.map(source => source.id));
-      usedSeparateOpening = article !== wechat;
-    } catch {
-      throw httpError(502, '模型输出的篇幅、字段或来源引用不符合要求，请重试；选材和批注已保留。', 'LLM_INVALID_OUTPUT');
-    }
-    const reviewBudget = Math.min(45000, deadline - (Date.now() - started) - 2500);
+    const reviewBudget = Math.min(45000, deadlineAt - Date.now() - 2500);
     const styleTrace = { ...guide.trace, plan, ...(reviewEnabled ? {
       wechat_opening: usedSeparateOpening ? 'assembled' : 'markdown', wechat_review: 'skipped',
     } : {}) };
     if (reviewEnabled && reviewBudget >= 12000) {
+      const reviewStarted = Date.now();
       const reviewed = await reviewSharpObservation(provider, content, draft, { signal: controller.signal, timeoutMs: reviewBudget });
+      console.info(`[Publishing] ${draft.id} review result=${reviewed.errorCode || reviewed.review} elapsed_ms=${Date.now() - reviewStarted}`);
       return { ...reviewed.content, styleTrace: { ...styleTrace, wechat_review: reviewed.review } };
     }
     return { ...content, styleTrace };
