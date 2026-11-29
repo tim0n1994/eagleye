@@ -24,7 +24,8 @@ function addLink(parent, label, href) {
 function renderInsight(parent, item) {
   const card = el('article', '', parent);
   card.className = 'bloom-insight';
-  const labels = [LANES[item.lane], PRIORITY[item.priority], FRESHNESS[item.freshness]].filter(Boolean);
+  const labels = [LANES[item.lane], PRIORITY[item.priority], FRESHNESS[item.freshness],
+    item.method === 'source_rule' ? '按公开规则研判' : ''].filter(Boolean);
   if (labels.length) el('p', labels.join(' · '), card).className = 'bloom-eyebrow';
   el('h3', item.title, card);
   const claims = [['Facts', item.facts], ['BloomTaxon’s angle', item.impact], ['Next step', item.next], ['What is uncertain', item.gap]];
@@ -77,7 +78,7 @@ function renderResearch(pane) {
       if (latest === snapshot) return;
       snapshot = latest;
       const activity = current?.state === 'running' ? '正在检索和核验' : current?.state === 'unavailable'
-        ? '本轮来源暂不可用' : current?.state === 'partial' ? '本轮覆盖有限'
+        ? '本轮来源暂不可用' : current?.state === 'partial' ? '本轮已完成部分核验'
           : current?.state === 'ready' ? '本轮已完成' : '等待后台启动首轮研究';
       state.textContent = activity + (current?.finished_at ? ' · ' + dateTime.format(current.finished_at) + ' 北京时间' : '')
         + (data.mode === 'shadow' ? ' · 影子运行' : '');

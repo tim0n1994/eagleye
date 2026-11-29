@@ -47,6 +47,7 @@ async function renderEdition(day, findings, env = process.env) {
       + findings.map((item, index) => '<article><h2>' + (index + 1) + '. ' + e(item.title) + '</h2>'
         + '<small>' + (item.official_date ? 'Official publication ' + e(item.official_date) + ' · ' : '')
         + (item.freshness && item.freshness !== 'development' ? 'Landscape evidence · Checked ' : 'First found ') + e(item.first_found)
+        + (item.method === 'source_rule' ? ' · Source-based assessment' : '')
         + (item.event_date ? ' · Event date ' + e(item.event_date) : '') + '</small>'
         + '<p><strong>Facts.</strong> ' + e(item.facts) + '</p><p><strong>Why it matters.</strong> ' + e(item.impact)
         + '</p><p><strong>Next step.</strong> ' + e(item.next) + '</p>'
