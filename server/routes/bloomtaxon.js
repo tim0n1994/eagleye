@@ -2,12 +2,18 @@ const { createHash, timingSafeEqual } = require('node:crypto');
 const { getDB } = require('../db/connection');
 const auth = require('../services/auth');
 const { MAX_ENCODED_BYTES, decodePdf, validatePdf } = require('../services/bloomtaxon-pdf');
+const { insertEntry, insertDigest } = require('../services/bloomtaxon-feed-store');
+const topics = require('../services/bloomtaxon-topics');
+const research = require('../services/bloomtaxon-research');
 
 const LIST = '/api/bloomtaxon';
 const INGEST = '/api/bloomtaxon/ingest';
 const PDF = '/api/bloomtaxon/digest-pdf';
 const INGEST_PDF = INGEST + '/pdf';
-const routes = new Set([LIST, INGEST, PDF, INGEST_PDF]);
+const TOPICS = LIST + '/topics';
+const TRIGGER = LIST + '/trigger';
+const SHADOW_PDF = LIST + '/shadow-pdf';
+const routes = new Set([LIST, INGEST, PDF, INGEST_PDF, TOPICS, TRIGGER, SHADOW_PDF]);
 const MAX_BODY_BYTES = 64 * 1024;
 const PRIVATE_HEADERS = {
   'Cache-Control': 'private, no-store, max-age=0',
@@ -83,13 +89,15 @@ function normalize(data) {
     kind, day, title, body, sources_json: JSON.stringify(sources) };
 }
 
-function readPdf(req, res, parsed, db) {
+function readPdf(req, res, parsed, db, shadow = false) {
   const { day, download } = parsed.query || {};
   if (!validDay(day) || (download !== undefined && download !== '1')) return reply(req, res, 400, { error: 'Invalid filter' });
   const conn = db();
   if (!conn) return reply(req, res, 503, { error: 'Radar unavailable' });
   const columns = req.method === 'HEAD' ? 'length(pdf) AS bytes' : 'pdf, length(pdf) AS bytes';
-  const row = conn.prepare(`SELECT ${columns} FROM bloomtaxon_digest_pdf WHERE event_key = ?`).get('digest:' + day);
+  const row = shadow
+    ? conn.prepare(`SELECT ${columns} FROM bloomtaxon_research_editions WHERE day=? AND mode='shadow' AND pdf IS NOT NULL`).get(day)
+    : conn.prepare(`SELECT ${columns} FROM bloomtaxon_digest_pdf WHERE event_key = ?`).get('digest:' + day);
   if (!row) return reply(req, res, 404, { error: 'Not Found' });
   const disposition = download === '1' ? 'attachment' : 'inline';
   res.writeHead(200, {
@@ -104,13 +112,11 @@ function readPdf(req, res, parsed, db) {
   res.end(row.pdf);
 }
 
-function insertEntry(conn, item) {
-  return conn.prepare(`INSERT INTO bloomtaxon_radar (event_key,kind,day,title,body,sources_json)
-    VALUES (@event_key,@kind,@day,@title,@body,@sources_json) ON CONFLICT(event_key) DO NOTHING`).run(item);
-}
-
 async function handleBloomTaxon(req, res, parsed, options = {}) {
   const { env = process.env, getUser = auth.getSessionUser, db = getDB, preview = false } = options;
+  if ([TOPICS, TRIGGER, SHADOW_PDF].includes(parsed.pathname)) {
+    return handleResearch(req, res, parsed, { env, getUser, db, preview });
+  }
   if (parsed.pathname === LIST || parsed.pathname === PDF) {
     const user = getUser(req);
     if (!isBloomTaxonMember(user, env)) return reply(req, res, 404, { error: 'Not Found' });
@@ -167,12 +173,62 @@ async function handleBloomTaxon(req, res, parsed, options = {}) {
   }
   const conn = db();
   if (!conn) return reply(req, res, 503, { error: 'Radar unavailable' });
-  const result = withPdf ? conn.transaction(() => {
-    insertEntry(conn, item);
-    return conn.prepare(`INSERT INTO bloomtaxon_digest_pdf(event_key,pdf) VALUES (?,?)
-      ON CONFLICT(event_key) DO NOTHING`).run(item.event_key, pdf);
-  })() : insertEntry(conn, item);
+  const result = withPdf ? insertDigest(conn, item, pdf) : insertEntry(conn, item);
   return reply(req, res, result.changes ? 201 : 200, { status: result.changes ? 'created' : 'already_present', key: item.event_key });
+}
+
+async function handleResearch(req, res, parsed, { env, getUser, db, preview }) {
+  const trigger = parsed.pathname === TRIGGER;
+  const runMode = preview ? 'off' : topics.mode(env);
+  const hidden = () => reply(req, res, 404, { error: 'Not Found' });
+  if (trigger) {
+    const keyHash = env.EAGLEYE_BLOOMTAXON_TRIGGER_SHA256;
+    if (runMode === 'off' || keyHash === env.EAGLEYE_BLOOMTAXON_WRITER_SHA256
+      || !writerAllowed(req.headers.authorization, keyHash)) return hidden();
+  } else if (!isBloomTaxonMember(getUser(req), env)) return hidden();
+  if (parsed.pathname === SHADOW_PDF) {
+    if (runMode !== 'shadow') return hidden();
+    if (['GET', 'HEAD'].includes(req.method)) return readPdf(req, res, parsed, db, true);
+    res.setHeader('Allow', 'GET, HEAD');
+    return reply(req, res, 405, { error: 'Method not allowed' });
+  }
+  const conn = db();
+  if (!conn) return reply(req, res, 503, { error: 'Radar unavailable' });
+  if (!trigger && ['GET', 'HEAD'].includes(req.method)) {
+    return reply(req, res, 200, runMode === 'off' ? { mode: 'off' } : topics.list(conn, Date.now(), runMode));
+  }
+  if (runMode === 'off') return hidden();
+  if (req.method !== 'POST' && (trigger || req.method !== 'PATCH')) {
+    res.setHeader('Allow', trigger ? 'POST' : 'GET, HEAD, POST, PATCH');
+    return reply(req, res, 405, { error: 'Method not allowed' });
+  }
+  if (String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
+    return reply(req, res, 415, { error: 'Expected application/json' });
+  }
+  let input;
+  try { input = await readPayload(req, 4096); }
+  catch (err) { return reply(req, res, err.httpStatus || 400, { error: 'Invalid payload' }); }
+  if (req.method === 'PATCH') {
+    if (!/^[a-f0-9-]{36}$/.test(input?.id || '') || typeof input?.paused !== 'boolean') {
+      return reply(req, res, 400, { error: 'Invalid update' });
+    }
+    if (!topics.setPaused(conn, input.id, input.paused, Date.now())) return hidden();
+    research.wake();
+    return reply(req, res, 200, { status: 'updated' });
+  }
+  const key = req.headers['idempotency-key'];
+  const intent = topics.parseIntent(input, { trigger });
+  if (!intent || (trigger && (typeof key !== 'string' || !/^[A-Za-z0-9_-]{12,128}$/.test(key)))) {
+    return reply(req, res, 400, { error: 'Invalid intent or idempotency key' });
+  }
+  const result = topics.submit(conn, intent, { key: trigger ? topics.hash(key) : undefined });
+  if (result.status === 429) {
+    res.setHeader('Retry-After', '3600');
+    return reply(req, res, 429, { error: 'Tracking limit reached' });
+  }
+  if (result.status === 409) return reply(req, res, 409, { error: 'Idempotency key already used' });
+  research.wake();
+  return reply(req, res, 202, trigger ? { status: 'accepted' } : { status: 'accepted', id: result.id });
 }
 
 function sendUnavailable(req, res) {

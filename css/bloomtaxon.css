@@ -8,6 +8,15 @@
 .bloom-radar article{padding:1rem 0;border-top:1px solid var(--border,#829089)}
 .bloom-radar article a{display:inline-block;margin:.2em .8em .2em 0}
 .bloom-body{white-space:pre-wrap}
+.bloom-tracking{margin:1.25rem 0;padding:1rem;border:1px solid var(--border,#829089);border-radius:10px}
+.bloom-tracking form,.bloom-tracking label{display:grid;gap:.3rem}
+.bloom-tracking form{gap:.65rem}
+.bloom-tracking input,.bloom-tracking select,.bloom-tracking button{font:inherit;color:inherit;padding:.35rem .6rem}
+.bloom-tracking input,.bloom-tracking select{background:var(--bg,#fff);border:1px solid var(--border,#829089);border-radius:6px}
+.bloom-tracking button{justify-self:start;cursor:pointer}
+.bloom-track-options{display:flex;gap:.65rem;flex-wrap:wrap}
+.bloom-topic{margin-top:.7rem;border-top:1px solid var(--border,#829089);padding-top:.5rem}
+.bloom-topic p{margin:.2rem 0}
 .bloom-pdf-preview { margin-block: .5rem; }
 .bloom-pdf-preview summary { cursor: pointer; }
 .bloom-pdf-preview iframe {

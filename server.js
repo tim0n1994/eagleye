@@ -753,6 +753,7 @@ server.listen(PORT, process.env.EAGLEYE_HOST || undefined, async () => {
   require('./server/services/intelligence').start();
   require('./server/services/radar').startRadar();
   require('./server/services/social-publishing').start();
+  require('./server/services/bloomtaxon-research').start();
 
   // Optional: initial sync (disabled by default — user starts manually or via API)
   console.log('  System ready. Start sync via /api/sync');
@@ -778,6 +779,7 @@ async function shutdown() {
   shuttingDown = true;
   require('./server/services/scheduler').stop();
   require('./server/services/social-publishing').stop();
+  require('./server/services/bloomtaxon-research').stop();
   require('./server/services/kg-worker').stopKGWorkers();
   require('./server/services/radar').stopRadar();
   let finished = false;

@@ -493,6 +493,7 @@ async function fetchPublic(value, options = {}) {
   const deadline = Date.now() + timeoutMs;
   let current = assertPublicUrl(value);
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
+    if (opts.allowUrl && !opts.allowUrl(current)) throw httpError(400, '目标不在允许的来源范围内。');
     if (Date.now() >= deadline) throw httpError(504, '远程图片下载超时，请稍后重试。');
     const pinned = await resolvePublicHost(current.hostname);
     const result = await downloadOnce(current, pinned, maxBytes, deadline, accept);
