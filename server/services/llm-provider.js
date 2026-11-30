@@ -344,9 +344,7 @@ function getProvider(task = 'general') {
   return cfg ? buildLegacyProvider(cfg) : null;
 }
 
-function getPublishingProvider() {
-  const model = process.env.EAGLEYE_PUBLISHING_TEXT_MODEL?.trim();
-  if (!model) return getProvider('general');
+function getGatewayTextProvider(model) {
   const gateway = [
     { base: process.env.LLM_BASE_URL, key: process.env.LLM_API_KEY },
     { base: process.env.OPENAI_BASE_URL, key: process.env.OPENAI_API_KEY },
@@ -356,6 +354,16 @@ function getPublishingProvider() {
     provider: 'openai', model, api_key: gateway.key,
     base_url: gateway.base.replace(/\/chat\/completions\/?$/, ''),
   });
+}
+
+function getPublishingProvider() {
+  const model = process.env.EAGLEYE_PUBLISHING_TEXT_MODEL?.trim();
+  return model ? getGatewayTextProvider(model) : getProvider('general');
+}
+
+function getResearchProvider() {
+  const model = (process.env.EAGLEYE_PRIVATE_RADAR_TEXT_MODEL || process.env.ENRICH_LLM_MODEL)?.trim();
+  return (model && getGatewayTextProvider(model)) || getProvider('general');
 }
 
 function getEnrichProvider() {
@@ -406,6 +414,7 @@ function extractJSON(text) {
 module.exports = {
   getProvider,
   getPublishingProvider,
+  getResearchProvider,
   getEnrichProvider,
   getProviderInfo,
   extractJSON,

@@ -41,10 +41,12 @@ function renderNav() {
   const currentPath = ({ '/kg3d': '/topics', '/intelligence': '/trends', '/industry-metrics': '/system-status' })[window.location.pathname] || window.location.pathname;
   const isActive = (link) => currentPath === link.path || (link.path !== '/' && currentPath.startsWith(link.path));
 
-  nav.innerHTML = NAV_LINKS.map(link => `
+  const allowed = (/** @type {any} */ (window)).__currentUser?.()?.private_radar_access === true;
+  const links = allowed ? [...NAV_LINKS, { path: '/private-radar', label: 'Private Radar' }] : NAV_LINKS;
+  nav.innerHTML = links.map(link => `
     <a href="${link.path}" class="nav-link ${isActive(link) ? 'active' : ''}" ${isActive(link) ? 'aria-current="page"' : ''}>
 
-      <span class="nav-label">${t(link.i18n)}</span>
+      <span class="nav-label">${link.label || t(link.i18n)}</span>
     </a>
   `).join('');
 
@@ -272,6 +274,10 @@ export async function initApp() {
   router.register('/industry-metrics', renderIndustryMetrics);
   router.register('/settings', renderSettings);
   router.register('/saved', renderSaved);
+  router.register('/private-radar', async () => {
+    const page = await import('./pages/private-radar.js');
+    if (window.location.pathname === '/private-radar') page.renderPrivateRadar();
+  });
   router.register('/publishing', async (params) => {
     const query = window.location.search;
     const page = await import('./pages/publishing.js');
@@ -345,8 +351,12 @@ export async function initApp() {
     }
     if (_currentUser && !AUTH_ROUTES.has(path) && path!=='/billing') {
       await refreshAuthState();
+      if (path === '/private-radar' && !_currentUser?.private_radar_access) {
+        window.location.replace('/');
+        return false;
+      }
       const publishingWorkbench = ['/publishing', '/publishing/arxiv'].includes(path) && _currentUser?.email_verified;
-      if (!_currentUser?.billing?.access && !publishingWorkbench) { window.location.href='/billing'; return false; }
+      if (!_currentUser?.billing?.access && !publishingWorkbench && path !== '/private-radar') { window.location.href='/billing'; return false; }
       if (_currentUser?.billing?.plan!=='analyst' && /^\/(topics|trends|trajectory|graph|watchlist|discover|signals)(\/|$)/.test(path)) { window.location.href='/billing?upgrade=analyst'; return false; }
     }
     // If logged in and on auth page, redirect to home

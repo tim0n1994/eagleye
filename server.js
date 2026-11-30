@@ -23,6 +23,7 @@ const zlib = require('zlib');
 const { getDB } = require('./server/db/connection');
 const { runMigrations } = require('./server/db/migrate');
 const { sendJSON, sendError, registerRoutes } = require('./server/routes/api');
+const privateRadar = require('./server/routes/private-radar');
 const { DEFAULT_APP_PORT, parsePort } = require('./server/config');
 const { frontendAssetVersion, versionAssetReferences, publicAssetPath } = require('./server/services/frontend-assets');
 
@@ -131,7 +132,7 @@ function serveStatic(res, reqPath, req) {
     const etag = `"${st.size.toString(16)}-${st.mtimeMs.toString(16)}${versionSuffix}"`;
     const base = {
       'Content-Type': mimeType(ext),
-      'Cache-Control': cacheControlFor(safePath),
+      'Cache-Control': res.getHeader('Cache-Control') || cacheControlFor(safePath),
       ETag: etag,
     };
 
@@ -142,7 +143,7 @@ function serveStatic(res, reqPath, req) {
     }
 
     const encoding = COMPRESSIBLE.has(ext) ? negotiateEncoding(req && req.headers['accept-encoding']) : null;
-    if (encoding) base.Vary = 'Accept-Encoding';
+    if (encoding) base.Vary = res.getHeader('Vary') ? res.getHeader('Vary') + ', Accept-Encoding' : 'Accept-Encoding';
 
     const key = `${filePath}|${st.mtimeMs}|${encoding || 'raw'}`;
     const hit = _assetCache.get(key);
@@ -335,6 +336,25 @@ async function handleRequest(req, res) {
   console.log(`[${new Date().toISOString()}] ${method} ${pathname.replace(/(\/api\/auth\/keys\/).+$/, '$1[REDACTED]')}`);
 
   try {
+    if (privateRadar.routes.has(pathname)) {
+      try {
+        return await privateRadar.handlePrivateRadar(req, res, parsed, { preview: PUBLISHING_PREVIEW });
+      } catch {
+        return privateRadar.sendUnavailable(req, res);
+      }
+    }
+    if (pathname === '/private-radar' || pathname === '/private-radar/') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Vary', 'Cookie');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+      const user = require('./server/services/auth').getSessionUser(req);
+      if (!privateRadar.isPrivateRadarMember(user)) return sendError(res, 404, 'Not Found');
+      if (pathname.endsWith('/')) {
+        res.writeHead(308, { Location: '/private-radar' });
+        return res.end();
+      }
+      if (!['GET', 'HEAD'].includes(method)) return sendError(res, 405, 'Method not allowed');
+    }
     if (PUBLISHING_PREVIEW && pathname.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(method)
         && !pathname.startsWith('/api/publishing/') && !['/api/auth/login', '/api/auth/logout', '/api/seen/batch'].includes(pathname)
         && !/^\/api\/items\/[^/]+\/(seen|save)$/.test(pathname)) {
@@ -733,6 +753,7 @@ server.listen(PORT, process.env.EAGLEYE_HOST || undefined, async () => {
   require('./server/services/intelligence').start();
   require('./server/services/radar').startRadar();
   require('./server/services/social-publishing').start();
+  require('./server/services/private-radar-research').start();
 
   // Optional: initial sync (disabled by default — user starts manually or via API)
   console.log('  System ready. Start sync via /api/sync');
@@ -758,6 +779,7 @@ async function shutdown() {
   shuttingDown = true;
   require('./server/services/scheduler').stop();
   require('./server/services/social-publishing').stop();
+  require('./server/services/private-radar-research').stop();
   require('./server/services/kg-worker').stopKGWorkers();
   require('./server/services/radar').stopRadar();
   let finished = false;

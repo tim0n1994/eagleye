@@ -49,8 +49,22 @@ function upstreamError(value) {
   return failure('INVALID_RESPONSE', 'LLM endpoint returned an API error');
 }
 
-function checkStop(reason, probe = false) {
-  if (!probe && ['max_tokens', 'length', 'MAX_TOKENS'].includes(reason)) throw failure('TRUNCATED', 'LLM output reached its token limit');
+function parseModelJson(text) {
+  const trimmed = text.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
+  return JSON.parse(fenced ? fenced[1] : trimmed);
+}
+
+function completeJson(text, options) {
+  if (!options.json || !options.acceptCompleteJson || !text || typeof text !== 'string') return false;
+  try { const value = parseModelJson(text); return !!value && typeof value === 'object'; }
+  catch { return false; }
+}
+
+function checkStop(reason, options, text = '') {
+  if (!options.probe && ['max_tokens', 'length', 'MAX_TOKENS'].includes(reason) && !completeJson(text, options)) {
+    throw failure('TRUNCATED', 'LLM output reached its token limit');
+  }
 }
 
 function parseJSON(raw) {
@@ -66,19 +80,22 @@ function parseResponse(value, protocol, options = {}) {
   const envelope = protocol === 'anthropic' ? value.content : protocol === 'openai' ? value.choices : value.candidates;
   if (!Array.isArray(envelope)) throw failure('INVALID_RESPONSE', 'LLM endpoint returned an invalid protocol envelope');
   if (protocol === 'anthropic') {
-    checkStop(value.stop_reason, options.probe);
-    return { text: textBlocks(value.content), model: value.model, usage: value.usage };
+    const text = textBlocks(value.content);
+    checkStop(value.stop_reason, options, text);
+    return { text, model: value.model, usage: value.usage };
   }
   if (protocol === 'openai') {
     const choice = value.choices?.[0];
-    checkStop(choice?.finish_reason, options.probe);
     const content = choice?.message?.content;
-    return { text: typeof content === 'string' ? content : textBlocks(content), model: value.model, usage: value.usage };
+    const text = typeof content === 'string' ? content : textBlocks(content);
+    checkStop(choice?.finish_reason, options, text);
+    return { text, model: value.model, usage: value.usage };
   }
   const candidate = value.candidates?.[0];
-  checkStop(candidate?.finishReason, options.probe);
+  const text = (candidate?.content?.parts || []).filter(part => !part.thought && typeof part.text === 'string').map(part => part.text).join('');
+  checkStop(candidate?.finishReason, options, text);
   return {
-    text: (candidate?.content?.parts || []).filter(part => !part.thought && typeof part.text === 'string').map(part => part.text).join(''),
+    text,
     model: value.modelVersion, usage: value.usageMetadata,
   };
 }
@@ -108,7 +125,7 @@ function parseSSE(body, protocol, options = {}) {
         if (typeof value.delta.text !== 'string') throw failure('INVALID_RESPONSE', 'LLM endpoint returned malformed text delta');
         text += value.delta.text;
       } else if (value.type === 'message_delta') {
-        checkStop(value.delta?.stop_reason, options.probe);
+        checkStop(value.delta?.stop_reason, options, text);
         usage = { ...usage, ...value.usage };
       } else if (value.type === 'message_stop') complete = true;
     } else if (protocol === 'openai') {
@@ -116,8 +133,8 @@ function parseSSE(body, protocol, options = {}) {
       model = value.model || model;
       usage = { ...usage, ...value.usage };
       const choice = value.choices?.[0];
-      checkStop(choice?.finish_reason, options.probe);
       if (typeof choice?.delta?.content === 'string') text += choice.delta.content;
+      checkStop(choice?.finish_reason, options, text);
     } else {
       const parsed = parseResponse(value, protocol, options);
       envelope = true;
@@ -127,7 +144,7 @@ function parseSSE(body, protocol, options = {}) {
       if (value.candidates?.[0]?.finishReason) complete = true;
     }
   }
-  if (!complete) throw failure('TRUNCATED', 'LLM stream ended without a completion marker');
+  if (!complete && !completeJson(text, options)) throw failure('TRUNCATED', 'LLM stream ended without a completion marker');
   if (!envelope) throw failure('INVALID_RESPONSE', 'LLM endpoint returned an invalid protocol envelope');
   return { text, model, usage };
 }
@@ -136,9 +153,7 @@ function validateResult(result, options) {
   if (typeof result.text !== 'string' || !result.text.trim()) throw failure('EMPTY_RESPONSE', 'LLM endpoint returned no text');
   let value = result.text;
   if (options.json) {
-    const trimmed = result.text.trim();
-    const fenced = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
-    try { value = JSON.parse(fenced ? fenced[1] : trimmed); } catch { throw failure('INVALID_JSON', 'LLM output is not valid JSON'); }
+    try { value = parseModelJson(result.text); } catch { throw failure('INVALID_JSON', 'LLM output is not valid JSON'); }
     if (!value || typeof value !== 'object') throw failure('INVALID_JSON', 'LLM JSON output must be an object or array');
   }
   if (options.validate) {
@@ -183,6 +198,7 @@ async function sendLLMRequest(endpoint, prompt, options = {}) {
     headers.authorization = `Bearer ${resolveSecret(endpoint.api_key || '')}`;
     payload = { model: endpoint.model, messages: [{ role: 'user', content: prompt }], max_tokens: maxTokens, temperature };
     if (options.jsonObject) payload.response_format = { type: 'json_object' };
+    if (options.reasoningEffort === 'low') payload.reasoning_effort = 'low';
   } else {
     headers['x-goog-api-key'] = resolveSecret(endpoint.api_key || '');
     payload = { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: maxTokens, temperature } };

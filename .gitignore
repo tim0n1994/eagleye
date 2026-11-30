@@ -62,3 +62,6 @@ __pycache__/
 # Operator-specific routing and deployment identity stay outside the repository.
 deployment.local.json
 deployment.private.json
+
+# Private research project configuration
+private-radar-profile.json

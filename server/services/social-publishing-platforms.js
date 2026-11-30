@@ -17,7 +17,7 @@ function wechatErrorReason(code, message) {
       : '请将 Eagleye 服务端出口 IP 加入公众号的 IP 白名单，再验证。';
   }
   if (WECHAT_PERMISSION_ERRORS.has(code)) return '请在公众号后台检查对应接口权限。';
-  if ([40001, 40002, 40013, 40125, 42001].includes(code)) return '请确认 AppID 和 AppSecret 来自同一个公众号，并检查密钥是否已重置。';
+  if ([40001, 40002, 40013, 40125, 41002, 41004, 42001].includes(code)) return '请确认 AppID 和 AppSecret 来自同一个公众号，并检查密钥是否已重置。';
   if ([45009, 45011].includes(code)) return '公众号接口额度已达到上限。';
   return '';
 }
@@ -34,8 +34,12 @@ async function request(url, options = {}, { mutation = false, wechat = false } =
   let response, data;
   try {
     response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(25000) });
-  } catch {
-    throw fail(502, '平台连接失败或超时。', { ambiguous: mutation });
+  } catch (error) {
+    const transportCode = error?.cause?.code || error?.name;
+    throw fail(502, wechat ? 'Eagleye 暂时无法连接微信公众平台，请稍后再试。' : '平台连接失败或超时。', {
+      ambiguous: mutation,
+      ...(wechat && typeof transportCode === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(transportCode) ? { transportCode } : {}),
+    });
   }
   try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {

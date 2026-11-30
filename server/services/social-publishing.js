@@ -12,6 +12,7 @@ const updatingCredentials = new Map();
 const activeDeliveries = new Set();
 const IMAGE_LIFETIME = 7 * 24 * 60 * 60 * 1000;
 const BUFFER_ASSET_PATH = '/api/publishing/social/buffer/image';
+const WECHAT_BINDING_CONFIGURATION_CODES = new Set([40001, 40002, 40013, 40125, 40164, 41002, 41004, 42001, 48001, 50001]);
 let worker;
 
 const now = () => new Date().toISOString();
@@ -219,8 +220,17 @@ function forgetBuffer(owner) {
 }
 
 async function checkedWechat(input) {
-  const credentials = await platform.wechatToken(input);
-  return { ...credentials, capabilities: await platform.wechatCapabilities(credentials.accessToken) };
+  try {
+    const credentials = await platform.wechatToken(input);
+    return { ...credentials, capabilities: await platform.wechatCapabilities(credentials.accessToken) };
+  } catch (error) {
+    if (error.statusCode !== 502) throw error;
+    const { platformCode, platformStatus, transportCode } = error;
+    console.warn('[Publishing] WeChat credential check failed', { platformCode, platformStatus, transportCode });
+    // Keep upstream business errors in the JSON response through the public proxy.
+    const status = WECHAT_BINDING_CONFIGURATION_CODES.has(platformCode) ? 422 : 424;
+    throw fail(status, error.message, { platformCode, platformStatus });
+  }
 }
 
 async function checkWechat(owner, id) {
