@@ -8,7 +8,9 @@
 import { $, escapeAttr, escapeHtml } from '../utils.js';
 import { formatNumber, getLanguage, t } from '../i18n.js';
 import { router } from '../router.js';
-import { API_BASE, fetchJSON, getItemDisplayTitle, markItemSeen, pickZh, showError, showLoader } from './shared.js';
+import { API_BASE, fetchJSON, getItemDisplayTitle, pickZh, showError, showLoader } from './shared.js';
+import { bindForYou } from './for-you-actions.js';
+import { feedCard, changes, outcomes } from './for-you-cards.js';
 import { readerError, signalLabel, xt } from '../i18n/reader-extra.js';
 
 
@@ -36,7 +38,7 @@ export async function renderLens(_params) {
       `<p class="subtle">${t('lens.hint')}</p>` +
       `<ul class="lens-list">` +
       types.map(ty => {
-        const w = current[ty.slug] != null ? current[ty.slug] : 1.0;
+        const w = current[ty.slug] ?? 1.0;
         return (
           `<li class="lens-row">` +
           `<span class="lens-label">${escapeHtml(signalLabel(ty.slug))}</span>` +
@@ -111,44 +113,34 @@ export async function renderLens(_params) {
 
 export async function renderForYou(_params) {
   const container = $('#pageContent');
+  let active = true;
+  router.onCleanup(() => { active = false; });
   showLoader(container, xt('reader.loading_for_you'));
 
   try {
     const urlDays = new URLSearchParams(window.location.search).get('days') || '3';
     const sinceDays = ['1', '3', '7', '14'].includes(urlDays) ? urlDays : '3';
-    const [data, profileData] = await Promise.all([
-      fetchJSON(`${API_BASE}/for-you?sinceDays=${sinceDays}&limit=60`),
-      fetchJSON(`${API_BASE}/profile`).catch(() => ({ profile: { types: {}, entities: [], has_signal: false } })),
-    ]);
-    const items = data.items || [];
+    const data = await fetchJSON(`${API_BASE}/for-you?sinceDays=${sinceDays}&limit=60`);
+    if (!active) return;
+    if (!Array.isArray(data.items)) throw new Error('Invalid feed response');
+    const items = data.items;
+    const recentOnly = data.ranking_mode === 'recent';
     const profile = data.profile || {};
-    const fullProfile = profileData.profile || {};
-
-    // Profile summary chip: shows whether personalisation is active.
-    const profileChip = profile.has_signal
-      ? `<span class="fy-profile-on">${t('foryou.personalized')}</span><span class="fy-profile-meta">${formatNumber(profile.type_count || 0)} ${t('foryou.types')}</span><span class="fy-profile-meta">${formatNumber(profile.entity_count || 0)} ${t('foryou.entities')}</span>`
-      : `<span class="fy-profile-off">${t('foryou.generic_hint')}</span>`;
-
-    // Personalization weight visualization: show type affinity bars.
-    const typeEntries = Object.entries(fullProfile.types || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
-    const profileViz = typeEntries.length > 0
-      ? `<details id="fyProfileDetails" class="metrics-block fy-profile-details"><summary>${getLanguage() === 'zh' ? '你的兴趣画像' : 'Your Interest Profile'}</summary>` +
-        `<ul class="metrics-bars" style="margin-top:8px">` +
-        typeEntries.map(([type, weight]) => {
-          const pct = Math.round(weight * 100);
-          return `<div class="metrics-bar-row"><span class="metrics-bar-label">${escapeHtml(signalLabel(type))}</span>` +
-            `<div class="metrics-bar"><div class="metrics-bar-fill" style="width:${pct}%"></div></div>` +
-            `<span class="metrics-bar-pct">${formatNumber(pct)}%</span></div>`;
-        }).join('') + `</ul>` +
-        (fullProfile.entities && fullProfile.entities.length > 0
-          ? `<p class="subtle" style="margin-top:8px">${getLanguage() === 'zh' ? '关注实体' : 'Watched entities'}: ${fullProfile.entities.slice(0, 8).map(e => escapeHtml(e)).join(', ')}</p>`
-          : '') +
-        `<div style="margin-top:10px;display:flex;gap:12px">` +
-        `<a href="/lens" class="action-link" style="font-size:11px">${getLanguage() === 'zh' ? '编辑信号类型权重' : 'Edit signal-type weights'}</a>` +
-        `<a href="/watchlist" class="action-link" style="font-size:11px">${getLanguage() === 'zh' ? '管理订阅' : 'Manage subscriptions'}</a>` +
-        `</div>` +
-        `</details>`
-      : '';
+    const zh = getLanguage() === 'zh';
+    const profileChip = recentOnly
+      ? `<span class="fy-profile-off">${zh ? '评分暂不可用，按采集时间显示原文，未读优先。' : 'Showing recent articles while ranking is unavailable. Unread first.'}</span>`
+      : profile.has_signal
+      ? `<span class="fy-profile-on">${t('foryou.personalized')}</span>
+        <span class="fy-profile-meta">${profile.topic_count || 0} ${zh ? '个主题' : 'topics'} · ${profile.entity_count || 0} ${t('foryou.entities')} · ${profile.type_count || 0} ${t('foryou.types')}</span>`
+      : `<span class="fy-profile-off">${zh ? '先看近期信号。关注、收藏和阅读后，推荐会逐渐贴合你的兴趣。' : 'Follow, save or read articles to personalise your feed.'}</span>`;
+    const top = (profile.top || []).map(f => f.kind === 'type' ? signalLabel(f.value) : pickZh(f.name, f.name_zh) || f.value);
+    const profileViz = `<details class="fy-profile-details"><summary>${zh ? '推荐依据与兴趣管理' : 'How this feed works'}</summary>
+      ${top.length ? `<p>${zh ? '近期兴趣' : 'Recent interests'} · ${escapeHtml(top.join(' · '))}</p>` : ''}
+      <p>${zh ? '关注、收藏、批注、深入研究和创作素材影响最大。重复搜索和主动打开也会影响推荐，批量已读只调整阅读顺序。' :
+        'Follows, saves, notes, research and draft sources carry the most weight. Repeated searches and opens also count. Marking all read only changes reading priority.'}</p>
+      <p>${zh ? '核心兴趣、高价值信号、关联方向和探索的目标占比分别为 50%、25%、15% 和 10%。某类不足时会由其他内容补足。' :
+        'The target mix is 50% core, 25% strong signals, 15% related ideas and 10% exploration. Other categories fill any gaps.'}</p>
+      <a href="/watchlist" class="action-link">${zh ? '管理关注' : 'Manage subscriptions'} →</a></details>`;
 
     // Shared time-window tabs: kept visible in the empty state so the user
     // can switch windows and recover results without leaving the page.
@@ -166,30 +158,26 @@ export async function renderForYou(_params) {
         `<header class="page-header fy-header"><h2 class="page-title">${t('foryou.title')}</h2>` +
         `<p class="page-description">${t('foryou.subtitle')}</p></header>` +
         rangeTabsHtml +
-        `<div class="empty-state fy-empty"><p>${getLanguage() === 'zh' ? '所选时间范围内暂无条目。你可以扩大时间范围或同步信息源。' : 'No items in this time window. Widen the window or sync your sources.'}</p></div>` +
+        `<div class="empty-state fy-empty"><p>${data.filtered ? (zh ? '这个时间段内的内容都已隐藏。' : 'All items in this range are hidden.') : zh ? '所选时间范围内暂无条目。你可以扩大时间范围或同步信息源。' : 'No items in this time window. Widen the window or sync your sources.'}</p></div>` +
         `</section>`;
       return;
     }
 
     const unseen = items.filter(i => !i.seen).length;
-    const sourcesSet = new Set(items.map(i => i.source_slug).filter(Boolean));
-    const sources = sourcesSet.size;
+    const srcCounts = {};
+    for (const it of items) { if (it.source_slug) srcCounts[it.source_slug] = (srcCounts[it.source_slug] || 0) + 1; }
+    const sources = Object.keys(srcCounts).length;
+    const entropy = Object.values(srcCounts).reduce((h, count) => {
+      const p = count / items.length;
+      return h - p * Math.log2(p);
+    }, 0);
+    const entropyPct = sources > 1 ? Math.round(100 * entropy / Math.log2(sources)) : 0;
     const avgAlpha = items.length > 0 ? items.reduce((s, x) => s + (x.alpha_score || 0), 0) / items.length : 0;
     const highAlphaCount = items.filter(i => (i.alpha_score || 0) >= 0.7).length;
     const highAlphaPct = items.length > 0 ? Math.round((highAlphaCount / items.length) * 100) : 0;
     const typeCounts = {};
     for (const it of items) { if (it.signal_type) typeCounts[it.signal_type] = (typeCounts[it.signal_type] || 0) + 1; }
     const topType = Object.entries(typeCounts).sort((a, b) => b[1] - a[1])[0];
-    // Source diversity: ratio of unique sources to items (higher = more diverse).
-    const diversity = items.length > 0 ? Math.round((sources / items.length) * 100) : 0;
-    // Shannon entropy-based diversity index: measures how evenly distributed the sources are.
-    const srcFreq = {};
-    for (const it of items) { if (it.source_slug) srcFreq[it.source_slug] = (srcFreq[it.source_slug] || 0) + 1; }
-    const srcProbs = Object.values(srcFreq).map(c => c / items.length);
-    const entropy = srcProbs.length > 1 ? srcProbs.reduce((h, p) => h - p * Math.log2(p), 0) : 0;
-    const maxEntropy = srcProbs.length > 1 ? Math.log2(srcProbs.length) : 1;
-    const entropyPct = Math.round((entropy / maxEntropy) * 100);
-    const diversityLabel = entropyPct >= 75 ? (getLanguage() === 'zh' ? '高多样' : 'Diverse') : entropyPct >= 40 ? (getLanguage() === 'zh' ? '中等' : 'Moderate') : (getLanguage() === 'zh' ? '集中' : 'Concentrated');
     // Signal freshness distribution: today / 1-3d / 3d+
     const freshToday = items.filter(i => { const h = i.published_at ? (Date.now() - new Date(i.published_at).getTime()) / 3600000 : 999; return h < 24; }).length;
     const freshWeek = items.filter(i => { const h = i.published_at ? (Date.now() - new Date(i.published_at).getTime()) / 3600000 : 999; return h >= 24 && h < 72; }).length;
@@ -215,8 +203,9 @@ export async function renderForYou(_params) {
       stat(t('foryou.total'), formatNumber(items.length)) +
       stat(t('foryou.sources'), formatNumber(sources)) +
       stat(getLanguage() === 'zh' ? '多样熵' : 'Entropy', formatNumber(entropyPct) + '%') +
-      stat(getLanguage() === 'zh' ? '平均α' : 'Avg α', formatNumber(avgAlpha, { minimumFractionDigits: 2, maximumFractionDigits: 2 })) +
-      stat(getLanguage() === 'zh' ? '高 Alpha 占比（≥ 0.70）' : 'High-Alpha share (≥ 0.70)', formatNumber(highAlphaPct) + '%') +
+      (recentOnly ? '' :
+        stat(getLanguage() === 'zh' ? '平均α' : 'Avg α', formatNumber(avgAlpha, { minimumFractionDigits: 2, maximumFractionDigits: 2 })) +
+        stat(getLanguage() === 'zh' ? '高 Alpha 占比（≥ 0.70）' : 'High-Alpha share (≥ 0.70)', formatNumber(highAlphaPct) + '%')) +
       (topType ? stat(t('foryou.top_type'), signalLabel(topType[0])) : '') +
       `</div></div>`;
 
@@ -277,8 +266,6 @@ export async function renderForYou(_params) {
       `</details>`;
 
     // Source mix: top 5 sources by item count, as horizontal bars.
-    const srcCounts = {};
-    for (const it of items) { if (it.source_slug) srcCounts[it.source_slug] = (srcCounts[it.source_slug] || 0) + 1; }
     const srcEntries = Object.entries(srcCounts).sort((a, b) => b[1] - a[1]).slice(0, 5);
     const maxSrc = Math.max(1, ...srcEntries.map(([, c]) => c));
     const srcMixHtml = srcEntries.length > 0
@@ -306,52 +293,29 @@ export async function renderForYou(_params) {
         })()
       : '';
 
-    // For-You card: shows relevance + personal boost + seen dimming.
-    const card = (it) => {
-      const relPct = Math.round((it.relevance || 0) * 100);
-      const seenCls = it.seen ? ' fy-card-seen' : '';
-      const boostChip = (it.personal_boost && Math.abs(it.personal_boost) > 0.01)
-        ? `<span class="fy-boost">${it.personal_boost > 0 ? '+' : ''}${formatNumber(Math.round(Math.abs(it.personal_boost) * 100))}</span>`
-        : '';
-      const seenTag = it.seen ? `<span class="fy-seen-tag">${t('foryou.seen')}</span>` : '';
-      const typeChip = it.signal_type ? `<span class="fy-type">${escapeHtml(signalLabel(it.signal_type))}</span>` : '';
-      const ageHours = it.published_at ? (Date.now() - new Date(it.published_at).getTime()) / 3600000 : NaN;
-      const freshLabel = !Number.isFinite(ageHours) ? (getLanguage() === 'zh' ? '时间未知' : 'Date unknown') : ageHours < 24 ? xt('reader.today') : ageHours < 72 ? xt('reader.days_1_3') : xt('reader.days_3_plus');
-      const freshChip = `<span class="fy-fresh">${escapeHtml(freshLabel)}</span>`;
-      return (
-        `<article class="fy-card${seenCls}" data-editor-item-id="${escapeAttr(it.id || it.item_id || '')}">` +
-        `<div class="fy-card-head">` +
-        `<span class="fy-rel" title="${t('foryou.relevance_tip')}">${formatNumber(relPct)}%</span>` +
-        `${typeChip}${seenTag}${boostChip}${freshChip}` +
-        `</div>` +
-        `<h4 class="fy-title"><a href="${escapeAttr(it.canonical_url || '#')}" target="_blank" rel="noopener" data-seen-id="${escapeAttr(it.id)}">${escapeHtml(getItemDisplayTitle(it).slice(0, 120))}</a></h4>` +
-        `<div class="fy-meta"><span class="fy-source">${escapeHtml(pickZh(it.source_label, it.source_label_zh) || '')}</span>` +
-        `<span class="fy-alpha">α ${formatNumber(it.alpha_score || 0, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>` +
-        `</article>`
-      );
-    };
-
     container.innerHTML =
       `<section class="page-section fy-shell">` +
       `<header class="page-header fy-header">` +
       `<h2 class="page-title">${t('foryou.title')}</h2>` +
-      `<p class="page-description">${t('foryou.subtitle')}</p>` +
+      (recentOnly ? '' : `<p class="page-description">${t('foryou.subtitle')}</p>`) +
       rangeTabsHtml +
       `<div class="fy-profile">${profileChip}` +
       (unseen > 0 ? ` <button class="action-btn" id="fyMarkAllSeen" style="margin-left:12px">${getLanguage() === 'zh' ? '全部标记已读' : 'Mark all read'}</button>` : '') +
       ` <span id="readingTimer" style="font-size:11px;font-family:var(--font-mono);color:var(--fg-mute);margin-left:8px">0:00</span>` +
       `</div>` +
-      profileViz +
+      (!recentOnly ? changes(data) : '') +
       `</header>` +
       `<details class="fy-analytics" id="fyAnalytics">` +
       `<summary>${getLanguage() === 'zh' ? '阅读分析' : 'Reading insights'}</summary>` +
+      profileViz +
+      outcomes(data.metrics) +
       statsDetails +
       srcMixHtml +
       `<details class="fy-analytics-group metrics-block" style="margin-bottom:16px">` +
       `<summary class="fy-analytics-summary">${getLanguage() === 'zh' ? '阅读活动' : 'Reading activity'}</summary>` +
       `${(() => {
         const top20 = items.slice(0, 20);
-        if (top20.length < 3) return '';
+        if (recentOnly || top20.length < 3) return '';
         const zh = getLanguage() === 'zh';
         return '<div class="metrics-block" style="margin-bottom:16px">' +
           '<h3 class="metrics-block-title">' + (zh ? 'Alpha 优先级分布' : 'Alpha Priority Distribution') + '</h3>' +
@@ -369,8 +333,18 @@ export async function renderForYou(_params) {
       `<p class="subtle">${getLanguage() === 'zh' ? '按日阅读记录尚不可用。' : 'Daily reading history is not available yet.'}</p></div>` +
       `</details>` +
       `</details>` +
-      `<div class="fy-queue"><div class="fy-grid">${items.map(card).join('')}</div></div>` +
+      `<div class="fy-queue"><div class="fy-grid">${items.map(feedCard).join('')}</div></div>` +
       `</section>`;
+
+    const root = container.querySelector('.fy-shell');
+    router.onCleanup(bindForYou(root, items));
+    root.querySelectorAll('[data-fy-jump]').forEach(button => {
+      button.addEventListener('click', () => {
+        const card = root.querySelector('#fy-entry-' + button.dataset.fyJump);
+        card?.focus({ preventScroll: true });
+        card?.scrollIntoView({ block: 'center' });
+      });
+    });
 
     // Reading session timer: counts time spent on this page.
     const timerEl = container.querySelector('#readingTimer');
@@ -394,21 +368,18 @@ export async function renderForYou(_params) {
         markAllBtn.disabled = true;
         markAllBtn.textContent = xt('reader.marking_read');
         try {
-          await fetch(`${API_BASE}/seen/batch`, {
+          const response = await fetch(`${API_BASE}/seen/batch`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ item_ids: items.map(i => i.id) }),
           });
-          renderForYou(_params); // re-render with all items now seen
-        } catch (err) { console.warn('Mark all seen failed:', err.message); }
+          if (!response.ok) throw new Error('Read status unavailable');
+          if (active) await router.rerenderCurrentRoute();
+        } catch (err) { markAllBtn.disabled = false; markAllBtn.textContent = readerError(err.message); }
       });
     }
 
-    // Wire seen-on-open: any link click inside a card marks it seen.
-    container.querySelectorAll('[data-seen-id]').forEach(a => {
-      a.addEventListener('click', () => markItemSeen(a.dataset.seenId));
-    });
   } catch (err) {
-    showError(container, readerError(err.message));
+    if (active) showError(container, readerError(err.message));
   }
 }

@@ -91,27 +91,19 @@ function computeVelocity(item, db) {
   // A tweet "@X posted Y" should register burst on Y (a spiking model/repo),
   // not on @X (a high-volume account that's always "bursting").
   const CONTENT_TYPES = new Set(['repo', 'paper', 'model', 'company', 'technology', 'domain', 'product']);
-  let hasKgData = false;
   try {
-    // Does this item have any content entity linked into the momentum table?
-    const linked = db.prepare(`
-      SELECT 1 FROM entity_mentions em
-      JOIN entity_links el ON el.mention_id = em.id
-      JOIN canonical_entities ce ON ce.id = el.entity_id
-      JOIN entity_momentum emom ON emom.entity_id = el.entity_id AND emom.window = '7d'
-      WHERE em.item_id = ? LIMIT 1
-    `).get(item.id);
-    if (linked) {
-      hasKgData = true;
-      const rows = db.prepare(`
-        SELECT ce.entity_type as type, MAX(emom.burst_score) as max_burst
-        FROM entity_mentions em
-        JOIN entity_links el ON el.mention_id = em.id
-        JOIN canonical_entities ce ON ce.id = el.entity_id
-        JOIN entity_momentum emom ON emom.entity_id = el.entity_id AND emom.window = '7d'
-        WHERE em.item_id = ?
-        GROUP BY ce.entity_type
-      `).all(item.id);
+    // Keep SQLite on this item's mentions first. Starting from the 7d
+    // momentum index otherwise walks the entire graph for every article.
+    const rows = db.prepare(`
+      SELECT ce.entity_type as type, MAX(emom.burst_score) as max_burst
+      FROM entity_mentions em
+      CROSS JOIN entity_links el ON el.mention_id = em.id
+      CROSS JOIN canonical_entities ce ON ce.id = el.entity_id
+      CROSS JOIN entity_momentum emom ON emom.entity_id = el.entity_id AND emom.window = '7d'
+      WHERE em.item_id = ?
+      GROUP BY ce.entity_type
+    `).all(item.id);
+    if (rows.length) {
       // Take the strongest burst among content entities only.
       let best = 0;
       for (const r of rows) {
@@ -124,12 +116,35 @@ function computeVelocity(item, db) {
   // Fallback: no KG entity data for this item at all. Same-day volume is the
   // only available proxy; squash it and cap at ~0.5 so a baseline item never
   // outranks a genuine burst.
-  if (hasKgData) return 0;
   try {
     const row = db.prepare(`SELECT COUNT(*) as cnt FROM information_items
       WHERE digest_date = ? AND id != ?`).get(item.digest_date, item.id);
     return Math.min(0.5, 0.5 * (1 - Math.exp(-(row?.cnt || 0) / 60)));
   } catch { return 0; }
+}
+
+// Keep graph lookups off the HTTP thread. The worker only reads; this
+// process still owns the job lease and rechecks it in the write transaction.
+async function backfillRecentSignals({ limit = 100, jobId, signal, leaseLost }) {
+  const { Worker } = require('node:worker_threads');
+  const context = taskContext({ jobId, signal, leaseLost, localBackfill: true }, require('./jobs'));
+  if (context.isCancelled()) return { scored: 0, cancelled: true };
+  const db = getDB();
+  const worker = new Worker(require.resolve('./signal-backfill-worker'), {
+    workerData: { dbPath: db.name, limit },
+  });
+  const stop = () => { void worker.terminate(); };
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    const rows = await new Promise((resolve, reject) => {
+      worker.once('message', message => message.error ? reject(message.error) : resolve(message.rows));
+      worker.once('error', reject);
+      worker.once('exit', code => reject(new Error(`Signal worker exited without scores (${code})`)));
+    });
+    return writeScores(db, rows, context);
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
 }
 
 async function scoreSignals(items, opts = {}) {
@@ -138,6 +153,11 @@ async function scoreSignals(items, opts = {}) {
   const db = getDB();
   if (!db || !items?.length) return { scored: 0 };
 
+  const rows = await computeScoreRows(db, items, context);
+  return writeScores(db, rows, context);
+}
+
+async function computeScoreRows(db, items, context) {
   const profiles = loadSourceProfiles(db);
   const crossSourceEvidence = buildCrossSourceEvidence(db, items);
 
@@ -171,17 +191,7 @@ async function scoreSignals(items, opts = {}) {
 
   const classifierItems = [];
 
-  const insertScore = db.prepare(`
-    INSERT OR REPLACE INTO signal_scores
-      (item_id, signal_type, novelty_score, velocity_score, cross_source_score,
-       source_quality_score, thesis_match_score, actionability_score, alpha_score,
-       consensus_penalty, evidence_summary)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
   const tx = db.transaction(() => {
-    let scored = 0;
-
     for (const item of items) {
       const sourceScore = computeSourceScore(item.source_slug, profiles);
       const novelty = computeNovelty(item, db);
@@ -198,7 +208,6 @@ async function scoreSignals(items, opts = {}) {
         velocity,
         crossSource,
       });
-      scored++;
     }
   });
 
@@ -274,16 +283,17 @@ async function scoreSignals(items, opts = {}) {
     console.log(`  🔇 预分类: ${preNoiseCount} non_tech + ${preLowSignalCount} low_signal (跳过 LLM 分类)`);
   }
 
-  const llmClassified = opts.llmSkipRuleMatched
-    ? await classifySignals(classifierItems.filter(it => ruleById.get(it.id).signal_type === 'uncategorized'), context).catch(() => [])
-    : await classifySignals(classifierItems, context).catch(() => []);
-  if (context.isCancelled()) return { scored: 0, cancelled: true };
+  const toClassify = context.llmSkipRuleMatched
+    ? classifierItems.filter(it => ruleById.get(it.id).signal_type === 'uncategorized')
+    : classifierItems;
+  const llmClassified = context.localBackfill ? [] : await classifySignals(toClassify, context).catch(() => []);
+  if (context.isCancelled()) return [];
   const llmById = new Map(llmClassified.map(c => [c.id, c]));
 
   const classById = new Map();
   for (const item of classifierItems) {
     const rule = ruleById.get(item.id);
-    if (opts.llmSkipRuleMatched && rule.signal_type !== 'uncategorized') {
+    if (context.llmSkipRuleMatched && rule.signal_type !== 'uncategorized') {
       classById.set(item.id, rule);
       continue;
     }
@@ -297,9 +307,9 @@ async function scoreSignals(items, opts = {}) {
 
   // Second pass: re-classify items still uncategorized after the first LLM pass.
   // Recovers a share of the ~31% tail that hedges on larger batches. Only runs
-  // when an LLM provider is configured; opts.noRetry disables it (e.g. for
+  // when an LLM provider is configured; context.noRetry disables it (e.g. for
   // ultra-fast bulk passes where latency matters more than tail coverage).
-  if (!opts.noRetry && providerAvailable()) {
+  if (!context.localBackfill && !context.noRetry && providerAvailable()) {
     const stillUnc = classifierItems.filter(it => (classById.get(it.id)?.signal_type) === 'uncategorized');
     if (stillUnc.length > 0) {
       const retried = await classifyUncategorizedRetry(stillUnc, context).catch(() => []);
@@ -309,91 +319,121 @@ async function scoreSignals(items, opts = {}) {
     }
   }
 
-  const writeTx = db.transaction(() => {
-    for (const item of classifierItems) {
-      const cls = classById.get(item.id) || { signal_type: 'uncategorized', thesis_match: 0.3 };
-      const signalType = cls.signal_type || 'uncategorized';
-      const thesisMatch = Number(cls.thesis_match) || 0.3;
+  if (context.isCancelled()) return [];
+  return classifierItems.map(item => {
+    const cls = classById.get(item.id) || { signal_type: 'uncategorized', thesis_match: 0.3 };
+    const signalType = cls.signal_type || 'uncategorized';
+    const thesisMatch = Number(cls.thesis_match) || 0.3;
 
-      const actionability = Math.min(1,
-        (signalType === 'contradiction' ? 0.9 : 0) +
-        (signalType === 'narrative_shift' ? 0.85 : 0) +
-        (signalType === 'architecture_shift' ? 0.8 : 0) +
-        (signalType === 'origin_signal' ? 0.75 : 0) +
-        (signalType === 'velocity_spike' ? 0.7 : 0) +
-        (signalType === 'novel_combination' ? 0.65 : 0) +
-        (signalType === 'new_repo' || signalType === 'new_paper' ? 0.5 : 0) +
-        (signalType === 'funding_signal' ? 0.55 : 0) +
-        (signalType === 'model_release' ? 0.4 : 0) +
-        (signalType === 'benchmark_claim' ? 0.35 : 0) +
-        (signalType === 'agent_signal' ? 0.6 : 0) +
-        (signalType === 'supply_chain' ? 0.4 : 0) +
-        (signalType === 'hiring_signal' ? 0.3 : 0.25)
-      );
+    const actionability = Math.min(1,
+      (signalType === 'contradiction' ? 0.9 : 0) +
+      (signalType === 'narrative_shift' ? 0.85 : 0) +
+      (signalType === 'architecture_shift' ? 0.8 : 0) +
+      (signalType === 'origin_signal' ? 0.75 : 0) +
+      (signalType === 'velocity_spike' ? 0.7 : 0) +
+      (signalType === 'novel_combination' ? 0.65 : 0) +
+      (signalType === 'new_repo' || signalType === 'new_paper' ? 0.5 : 0) +
+      (signalType === 'funding_signal' ? 0.55 : 0) +
+      (signalType === 'model_release' ? 0.4 : 0) +
+      (signalType === 'benchmark_claim' ? 0.35 : 0) +
+      (signalType === 'agent_signal' ? 0.6 : 0) +
+      (signalType === 'supply_chain' ? 0.4 : 0) +
+      (signalType === 'hiring_signal' ? 0.3 : 0.25)
+    );
 
-      // Base blend — multi-dimensional alpha. The weights are intentionally
-      // thesis- and novelty-led: the radar should surface novel, on-thesis
-      // content first, then weigh actionability and corroboration.
-      const alpha = (
-        0.25 * thesisMatch +
-        0.20 * item.novelty +
-        0.15 * actionability +
-        0.15 * item.crossSource +
-        0.10 * item.sourceScore +
-        0.10 * item.velocity +
-        0.05 * (item.novelty > 0.8 ? 1 : 0)
-      );
+    // Base blend — multi-dimensional alpha. The weights are intentionally
+    // thesis- and novelty-led: the radar should surface novel, on-thesis
+    // content first, then weigh actionability and corroboration.
+    const alpha = (
+      0.25 * thesisMatch +
+      0.20 * item.novelty +
+      0.15 * actionability +
+      0.15 * item.crossSource +
+      0.10 * item.sourceScore +
+      0.10 * item.velocity +
+      0.05 * (item.novelty > 0.8 ? 1 : 0)
+    );
 
-      // Alpha calibration (Phase 1.4): the base blend alone saturates around
-      // 0.83 because typical inputs (novelty ~0.7, crossSource ~0.3) cap the
-      // weighted sum well under 1.0 — so the top tier (≥0.85) was always empty
-      // and the leaderboard lost resolution. A transparent strength bonus
-      // rewards items that are simultaneously novel AND on-thesis AND highly
-      // actionable, lifting genuine standouts into the top tier without
-      // inflating baseline items. Tiered so only true standouts reach ≥0.85.
-      const strongThesis = thesisMatch >= 0.8;
-      const veryStrongThesis = thesisMatch >= 0.9;
-      const strongNovelty = item.novelty >= 0.9;
-      const highAction = actionability >= 0.8;
-      const corroborated = item.crossSource >= 0.5 || item.velocity >= 0.6;
-      let strengthBonus = 0;
-      if (veryStrongThesis && strongNovelty && highAction) {
-        // Tier 1 — the clearest, most actionable, novel standouts.
-        strengthBonus = corroborated ? 0.10 : 0.08;
-      } else if (strongThesis && strongNovelty && highAction) {
-        // Tier 2 — strong on all three primary axes.
-        strengthBonus = corroborated ? 0.07 : 0.05;
-      } else if (strongThesis && strongNovelty) {
-        strengthBonus = 0.04;
-      } else if (veryStrongThesis && highAction) {
-        strengthBonus = 0.03;
-      }
-
-      // Consensus penalty nudges down items that are widely repeated (high
-      // cross-source) or peaking (high velocity) — these are often "everyone is
-      // talking about this" noise rather than alpha. BUT a genuine standout
-      // (Tier-1/2 strength bonus) should NOT be penalised for being corroborated
-      // across sources — corroboration is evidence, not staleness, when the item
-      // is itself novel and on-thesis. So the bonus waives the penalty.
-      const consensusPenalty = strengthBonus >= 0.05 ? 0 : Math.min(0.3,
-        (item.crossSource > 0.8 ? 0.15 : 0) +
-        (item.velocity > 0.7 ? 0.1 : 0)
-      );
-
-      const finalAlpha = Math.max(0, Math.min(1, alpha + strengthBonus - consensusPenalty));
-
-      insertScore.run(
-        item.id, signalType, item.novelty, item.velocity, item.crossSource,
-        item.sourceScore, thesisMatch, actionability, finalAlpha,
-        consensusPenalty, [cls.reason_zh, describeEvidence(crossSourceEvidence.get(item.id))].filter(Boolean).join('；')
-      );
+    // Alpha calibration (Phase 1.4): the base blend alone saturates around
+    // 0.83 because typical inputs (novelty ~0.7, crossSource ~0.3) cap the
+    // weighted sum well under 1.0 — so the top tier (≥0.85) was always empty
+    // and the leaderboard lost resolution. A transparent strength bonus
+    // rewards items that are simultaneously novel AND on-thesis AND highly
+    // actionable, lifting genuine standouts into the top tier without
+    // inflating baseline items. Tiered so only true standouts reach ≥0.85.
+    const strongThesis = thesisMatch >= 0.8;
+    const veryStrongThesis = thesisMatch >= 0.9;
+    const strongNovelty = item.novelty >= 0.9;
+    const highAction = actionability >= 0.8;
+    const corroborated = item.crossSource >= 0.5 || item.velocity >= 0.6;
+    let strengthBonus = 0;
+    if (veryStrongThesis && strongNovelty && highAction) {
+      // Tier 1 — the clearest, most actionable, novel standouts.
+      strengthBonus = corroborated ? 0.10 : 0.08;
+    } else if (strongThesis && strongNovelty && highAction) {
+      // Tier 2 — strong on all three primary axes.
+      strengthBonus = corroborated ? 0.07 : 0.05;
+    } else if (strongThesis && strongNovelty) {
+      strengthBonus = 0.04;
+    } else if (veryStrongThesis && highAction) {
+      strengthBonus = 0.03;
     }
+
+    // Consensus penalty nudges down items that are widely repeated (high
+    // cross-source) or peaking (high velocity) — these are often "everyone is
+    // talking about this" noise rather than alpha. BUT a genuine standout
+    // (Tier-1/2 strength bonus) should NOT be penalised for being corroborated
+    // across sources — corroboration is evidence, not staleness, when the item
+    // is itself novel and on-thesis. So the bonus waives the penalty.
+    const consensusPenalty = strengthBonus >= 0.05 ? 0 : Math.min(0.3,
+      (item.crossSource > 0.8 ? 0.15 : 0) +
+      (item.velocity > 0.7 ? 0.1 : 0)
+    );
+
+    const finalAlpha = Math.max(0, Math.min(1, alpha + strengthBonus - consensusPenalty));
+
+    const evidenceSummary = [
+      context.localBackfill && '本地规则补分', cls.reason_zh, describeEvidence(crossSourceEvidence.get(item.id)),
+    ].filter(Boolean).join('；');
+    return { id: item.id, sourceSlug: item.source_slug, signalType, novelty: item.novelty, velocity: item.velocity,
+      crossSource: item.crossSource, sourceScore: item.sourceScore, thesisMatch,
+      actionability, finalAlpha, consensusPenalty, evidenceSummary };
   });
+}
 
+function writeScores(db, scoreRows, context) {
   if (context.isCancelled()) return { scored: 0, cancelled: true };
-  writeTx();
+  if (!scoreRows.length) return { scored: 0 };
+  const itemIds = scoreRows.filter(row => !row.sourceSlug || row.sourceSlug === 'x-following').map(row => row.id);
+  const insertScore = db.prepare(`
+    INSERT OR REPLACE INTO signal_scores
+      (item_id, signal_type, novelty_score, velocity_score, cross_source_score,
+       source_quality_score, thesis_match_score, actionability_score, alpha_score,
+       consensus_penalty, evidence_summary)
+    SELECT @id, @signalType, @novelty, @velocity, @crossSource, @sourceScore, @thesisMatch,
+      @actionability, @finalAlpha, @consensusPenalty, @evidenceSummary
+    ${context.localBackfill ? 'WHERE NOT EXISTS (SELECT 1 FROM signal_scores WHERE item_id = @id AND alpha_score IS NOT NULL)' : ''}
+  `);
 
-  return { scored: classifierItems.length, ...(context.isCancelled() ? { cancelled: true } : {}) };
+  // A request can be cancelled and an X account can be blocked during classification.
+  const { readBlocklist, isBlocked } = require('./x-following-config');
+  const scored = db.transaction(() => {
+    if (context.isCancelled() || context.leaseLost?.()) return 0;
+    const handles = readBlocklist();
+    const blocked = new Set();
+    if (handles.size && itemIds.length) {
+      const authors = db.prepare(`SELECT i.id, i.author FROM information_items i
+        JOIN sources s ON s.id=i.source_id WHERE s.slug='x-following'
+        AND i.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(itemIds));
+      for (const item of authors) if (isBlocked(item.author, handles)) blocked.add(item.id);
+    }
+    let writes = 0;
+    for (const row of scoreRows) {
+      if (!blocked.has(row.id)) writes += insertScore.run(row).changes;
+    }
+    return writes;
+  }).immediate();
+  return { scored, ...(context.isCancelled() ? { cancelled: true } : {}) };
 }
 
 // ─── Audience reweighting (Phase 2) ─────────────────────────────────────
@@ -403,4 +443,4 @@ async function scoreSignals(items, opts = {}) {
 // base score is preserved (alpha_score_base) so the reweight is transparent
 // and reversible. Default for an unlisted type is 1.0 (neutral).
 
-module.exports = { scoreSignals };
+module.exports = { scoreSignals, backfillRecentSignals, computeScoreRows };

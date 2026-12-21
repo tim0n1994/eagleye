@@ -13,7 +13,7 @@ const {
 } = require('../services/signals');
 const { runJob, JOB_TYPES } = require('../services/jobs');
 const { escapeXML } = require('../services/utils');
-const { sendJSON, sendError } = require('./_shared');
+const { sendJSON, sendError, readBody } = require('./_shared');
 const { requireAdminPost, positiveInteger } = require('./_validation');
 const { normalizeDigestDate, todayDigestDate } = require('../services/date-contract');
 
@@ -35,9 +35,17 @@ function register(routes) {
   // GET  /api/for-you          → personalised feed (alpha × relevance, unseen-first)
   routes['/api/items/:id/seen'] = (req, res, _parsed, params) => {
     const relevance = require('../services/relevance');
+    if (req.method !== 'POST') return sendError(res, 405, 'Use POST');
     const itemId = params?.id || '';
     if (!itemId) return sendError(res, 400, 'Item ID required');
     relevance.markSeen(itemId, req.user.id);
+    try {
+      const { getDB } = require('../db/connection');
+      const { recordFeedback } = require('../services/for-you-feedback');
+      if (getDB()?.prepare('SELECT 1 FROM information_items WHERE id = ?').get(itemId)) {
+        recordFeedback(req.user.id, { action: 'read', id: itemId });
+      }
+    } catch { /* Interest learning is optional for marking an item seen. */ }
     sendJSON(res, 200, { status: 'ok', seen: true });
   };
 
@@ -73,14 +81,59 @@ function register(routes) {
     });
   };
 
-  routes['/api/for-you'] = (req, res, parsed) => {
-    const relevance = require('../services/relevance');
-    const result = relevance.getForYou({
-      sinceDays: parseInt(parsed.query.sinceDays || '3', 10),
-      limit: Math.min(parseInt(parsed.query.limit || '60', 10), 200),
-      userId: req.user.id,
-    });
-    sendJSON(res, 200, { status: 'ok', ...result });
+  routes['/api/for-you'] = async (req, res, parsed) => {
+    if (req.method !== 'GET') return sendError(res, 405, 'Use GET');
+    const sinceDays = positiveInteger(parsed.query.sinceDays, 3, 14);
+    const limit = positiveInteger(parsed.query.limit, 60, 200);
+    if (sinceDays === null || limit === null || Array.isArray(parsed.query.sinceDays) || Array.isArray(parsed.query.limit)) {
+      return sendError(res, 400, 'Expected sinceDays from 1 to 14 and limit from 1 to 200');
+    }
+    try {
+      const result = await require('../services/relevance').getForYou({ sinceDays, limit, userId: req.user.id });
+      res.setHeader('Cache-Control', 'private, no-store');
+      sendJSON(res, 200, { status: 'ok', ...result });
+    } catch {
+      sendError(res, 503, 'Personal feed temporarily unavailable');
+    }
+  };
+
+  routes['/api/for-you/feedback'] = async (req, res) => {
+    if (req.method !== 'POST') return sendError(res, 405, 'Use POST');
+    if (!req.user?.id) return sendError(res, 401, 'Authentication required');
+    const { getDB } = require('../db/connection');
+    const { recordFeedback } = require('../services/for-you-feedback');
+    let event;
+    try {
+      event = await readBody(req, 24576);
+    } catch {
+      return sendError(res, 400, 'Invalid feedback body');
+    }
+    const { action, id, ids } = event || {};
+    let itemIds = [];
+    if (['open', 'dismiss', 'undo', 'save', 'create', 'research'].includes(action)) itemIds = [id];
+    else if (action === 'impression') {
+      if (!Array.isArray(ids) || ids.length > 60) return sendError(res, 400, 'Invalid impression');
+      itemIds = [...new Set(ids)];
+    } else if (action === 'search') {
+      if (typeof event.query !== 'string' || event.query.trim().length < 2 || event.query.length > 160) {
+        return sendError(res, 400, 'Invalid search');
+      }
+    } else if (action !== 'visit') return sendError(res, 400, 'Invalid feedback action');
+    if (!itemIds.every(item => typeof item === 'string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(item))) {
+      return sendError(res, 400, 'Invalid item ID');
+    }
+    try {
+      if (itemIds.length) {
+        const placeholders = itemIds.map(() => '?').join(',');
+        const { count } = getDB().prepare(`SELECT COUNT(*) AS count FROM information_items WHERE id IN (${placeholders})`).get(...itemIds);
+        if (count !== itemIds.length) return sendError(res, 400, 'Unknown item ID');
+      }
+      const { metrics } = recordFeedback(req.user.id, event);
+      sendJSON(res, 200, { status: 'ok', metrics });
+    } catch (err) {
+      if (err instanceof TypeError) return sendError(res, 400, 'Invalid feedback');
+      sendError(res, 503, 'Feedback temporarily unavailable');
+    }
   };
 
   // --- Signals API ---

@@ -98,13 +98,57 @@ def unit_property(unit, prop):
     return result.stdout.strip()
 
 
-def health(base, key):
-    request = urllib.request.Request(base.rstrip("/") + "/api/health",
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def read_api(base, key, path):
+    request = urllib.request.Request(base.rstrip("/") + path,
                                      headers={"Authorization": "Bearer " + key})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     with opener.open(request, timeout=12) as response:
-        data = json.load(response)
-        return response.status == 200 and data.get("status") == "ok" and data.get("database") == "connected"
+        data = response.read(2 * 1024 * 1024 + 1)
+        if response.status != 200 or len(data) > 2 * 1024 * 1024:
+            raise ValueError("Invalid monitored response")
+        return json.loads(data)
+
+
+def for_you_metrics(db, valid, release, environment):
+    # Load the writer's account normalization and config from the same release.
+    # Only the aggregate counts leave this function.
+    blocklist = next((entry.partition(b"=")[2].decode() for entry in environment
+                      if entry.startswith(b"X_FOLLOWING_BLOCKLIST=")), "")
+    node = str(release.with_name("exe")) if release.name == "cwd" else "node"
+    blocked_json = subprocess.run(
+        [node,
+         "-e", "process.stdout.write(JSON.stringify(require('./server/services/x-following-config')"
+               ".getBlocklistArray().flatMap(h => [h, '@' + h])))"],
+        cwd=release, env={"X_FOLLOWING_BLOCKLIST": blocklist, "PATH": os.defpath, "HOME": str(Path.home())},
+        capture_output=True, text=True, timeout=4, check=True).stdout
+    row = db.execute("""
+        SELECT count(*) AS for_you_items, count(ss.alpha_score) AS for_you_scored,
+               count(CASE WHEN ss.alpha_score IS NULL AND EXISTS (
+                 SELECT 1 FROM ai_summaries s WHERE s.item_id=i.id AND """ + valid + """
+               ) THEN 1 END) AS for_you_pending, max(ss.scored_at) AS for_you_latest_score_at
+        FROM information_items i INDEXED BY idx_items_digest_date
+        JOIN sources src ON src.id=i.source_id
+        LEFT JOIN signal_scores ss ON ss.item_id=i.id
+        WHERE i.duplicate_of IS NULL
+          AND i.digest_date BETWEEN date('now','localtime','-3 days') AND date('now','localtime')
+          AND (src.slug != 'x-following' OR coalesce(i.author,'') COLLATE NOCASE NOT IN
+               (SELECT value FROM json_each(?)))
+    """, (blocked_json,)).fetchone()
+    metrics = dict(row)
+    jobs = db.execute("""
+        SELECT status, completed_at FROM background_jobs
+        WHERE job_type='score-signals' AND json_valid(params)
+          AND json_extract(params,'$.backfillRecent')=1 AND status IN ('failed','completed','cancelled')
+        ORDER BY datetime(completed_at) DESC, rowid DESC LIMIT 2
+    """).fetchall()
+    metrics["for_you_last_backfill_at"] = jobs[0]["completed_at"] if jobs else None
+    metrics["for_you_repeat_failures"] = len(jobs) == 2 and all(j["status"] == "failed" for j in jobs)
+    return metrics
 
 
 def database_metrics(db, valid):
@@ -176,19 +220,37 @@ def collect(cfg):
     except Exception:
         faults.append("snapshot_state_unknown")
     metrics["free_gib"] = round(shutil.disk_usage(Path(cfg["DB"]).parent).free / 2**30, 2)
+    pid = int(unit_property("argus-eagleye.service", "MainPID") or 0)
+    # Read only the flags used by the monitor. Never persist the environment.
+    environment = Path("/proc", str(pid), "environ").read_bytes().split(b"\0") if pid else []
+    release = Path("/proc", str(pid), "cwd") if pid else Path(__file__).resolve().parents[2]
     with closing(connect_ro(cfg["DB"])) as db:
+        key = None
         try:
             key = db.execute("SELECT k.key FROM api_keys k JOIN users u ON u.id=k.user_id "
                              "WHERE k.active=1 AND u.status='active' AND u.role='admin' "
                              "AND (k.expires_at IS NULL OR datetime(k.expires_at)>datetime('now')) LIMIT 1").fetchone()
-            if not key or not health(cfg["BASE"], key[0]):
+            health = read_api(cfg["BASE"], key[0], "/api/health") if key else {}
+            if health.get("status") != "ok" or health.get("database") != "connected":
                 faults.append("authenticated_health_failed")
         except Exception:
             faults.append("authenticated_health_failed")
+        try:
+            feed = read_api(cfg["BASE"], key[0], "/api/for-you?sinceDays=3&limit=60")
+            items, mode = feed["items"], feed["ranking_mode"]
+            if (not isinstance(items, list) or len(items) > 60 or mode not in ("scored", "recent", "empty")
+                    or bool(items) != (mode != "empty")):
+                raise ValueError("Invalid feed")
+            metrics.update(for_you_returned=len(items), for_you_ranking_mode=mode)
+        except Exception:
+            faults.append("for_you_api_failed")
+    with closing(connect_ro(cfg["DB"])) as db:
+        db.execute("BEGIN")
+        try:
+            metrics.update(for_you_metrics(db, cfg["VALID"], release, environment))
+        except (sqlite3.Error, OSError, subprocess.SubprocessError):
+            faults.append("for_you_metrics_unavailable")
         metrics.update(database_metrics(db, cfg["VALID"]))
-    pid = int(unit_property("argus-eagleye.service", "MainPID") or 0)
-    # Read only the scheduling flag from the running service, never emit its environment.
-    environment = Path("/proc", str(pid), "environ").read_bytes().split(b"\0") if pid else []
     metrics["independent_collection"] = b"COLLECTION_SCHEDULE_ENABLED=1" in environment
     return metrics, faults
 
@@ -228,6 +290,21 @@ def evaluate(metrics, previous, now, fire_floor):
         elif source["active"] and age(source["last_success"]) > 48 * 3600:
             issues.append("source_no_success_48h:" + slug)
     old_metrics = previous.get("metrics", {})
+    if (metrics.get("for_you_ranking_mode") == "recent"
+            or (metrics.get("for_you_pending", 0) and metrics.get("for_you_scored") == 0)):
+        issues.append("for_you_ranked_feed_unavailable")
+    if metrics.get("for_you_returned") == 0 and metrics.get("for_you_scored", 0) > 0:
+        issues.append("for_you_empty_with_scores")
+    pending = metrics.get("for_you_pending", 0)
+    if pending and metrics.get("for_you_repeat_failures"):
+        issues.append("for_you_backfill_failed_twice")
+    last_progress = previous.get("progress", {}).get("for_you", now)
+    if (not old_metrics.get("for_you_pending") or not pending or pending < old_metrics["for_you_pending"]
+            or epoch(metrics.get("for_you_latest_score_at")) > epoch(old_metrics.get("for_you_latest_score_at"))):
+        last_progress = now
+    progress["for_you"] = last_progress
+    if pending and now - last_progress >= 7200:
+        issues.append("for_you_backlog_stalled_2h")
     for kind, floor in (("enrich", fire_floor), ("kg", 200)):
         pending = metrics[kind + "_pending"]
         old_pending = old_metrics.get(kind + "_pending", pending)
