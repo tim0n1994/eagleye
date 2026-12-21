@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@latest/schema.json",
-  "entry": ["js/app.js", "scripts/*.js"],
+  "entry": ["js/app.js", "scripts/*.js", "server/services/*-worker.js", "server/services/for-you-reader.js"],
   "project": ["js/**/*.js", "server/**/*.js"],
   "ignore": ["js/lib/**"],
   "ignoreBinaries": ["python3", "flock"]

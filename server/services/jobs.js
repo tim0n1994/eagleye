@@ -1008,9 +1008,14 @@ async function executeJob(jobId) {
       }
 
       case JOB_TYPES.SCORE_SIGNALS: {
-        const { scoreSignals } = require('./signals');
-        const { getDB } = require('../db/connection');
         const params = JSON.parse(job.params || '{}');
+        if (params.backfillRecent) {
+          const { backfillRecentSignals } = require('./signals-score');
+          result = await backfillRecentSignals({ jobId, signal, limit: params.limit,
+            leaseLost: () => isStaleLeaseWriter(getDB(), jobId) });
+          break;
+        }
+        const { scoreSignals } = require('./signals');
         const db = getDB();
         const date = jobDate(params.date);
         const limit = params.limit || 200;

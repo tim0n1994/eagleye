@@ -174,6 +174,37 @@ async function fire(cfg) {
   return id;
 }
 
+// Derive the next run from the last durable outcome, including after a restart.
+// A full batch yields to the next minute. Only a drained queue waits an hour.
+function nextSignalBackfill(db) {
+  const last = db.prepare(`
+    SELECT status, unixepoch(COALESCE(completed_at, created_at)) * 1000 AS finished,
+           json_extract(params, '$.retry') AS retry, json_extract(params, '$.limit') AS batch_size,
+           CASE WHEN json_valid(result) THEN json_extract(result, '$.scored') END AS scored
+    FROM background_jobs
+    WHERE job_type = 'score-signals' AND json_valid(params) AND json_extract(params, '$.backfillRecent') = 1
+    ORDER BY rowid DESC LIMIT 1
+  `).get();
+  const params = { backfillRecent: true, limit: 100 };
+  if (!last) return params;
+  if (last.status === 'failed') {
+    const retry = Math.min(last.retry || 0, 2);
+    const delay = [5, 15, 60][retry] * 60000;
+    return Date.now() - last.finished >= delay ? { ...params, retry: retry + 1 } : null;
+  }
+  if (last.status === 'completed' && last.batch_size > 0 && last.scored >= last.batch_size) return params;
+  if (Date.now() - last.finished >= 3600000) return params;
+  // A translation batch may finish just after an idle scan. Don't wait for
+  // another hourly cycle before making those new articles available.
+  if (last.status === 'completed' && db.prepare(`
+    SELECT 1 FROM (
+      SELECT completed_at, result FROM background_jobs
+      WHERE job_type = 'translate-backfill' AND status = 'completed' ORDER BY rowid DESC LIMIT 1
+    ) WHERE unixepoch(completed_at) * 1000 > ? AND json_valid(result) AND json_extract(result, '$.translated') > 0
+  `).get(last.finished)) return params;
+  return null;
+}
+
 // Due times are durable. A restart resumes overdue collection without replaying
 // successful sources; manual full pipelines remain available independently.
 async function tickIndependent(cfg) {
@@ -209,6 +240,14 @@ async function tickIndependent(cfg) {
   if (switches.translate && !busy && next <= new Date().toISOString()) {
     const id = await runJob(JOB_TYPES.TRANSLATE_BACKFILL, { batchSize: 50 });
     if (id) setValue('translation_next_due', new Date(Date.now() + 3600000).toISOString());
+    return;
+  }
+  // The summary backlog can be empty while the personal feed has no scores.
+  // Let translation finish first, then fill gaps without another model call.
+  if (switches.enrich && process.env.ENABLE_SIGNAL_SCORING !== 'false' && !maintenanceBusy
+      && !db.prepare("SELECT 1 FROM background_jobs WHERE status IN ('queued','running') AND job_type IN ('score-signals','rescore-all') LIMIT 1").get()) {
+    const params = nextSignalBackfill(db);
+    if (params) await runJob(JOB_TYPES.SCORE_SIGNALS, params);
   }
 }
 

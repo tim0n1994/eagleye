@@ -300,6 +300,34 @@ body.auth-page .auth-page { min-height: calc(100vh - 160px); }
 .fy-profile { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
 .fy-profile-on, .fy-profile-off, .fy-profile-meta { font-size: 13px; }
 .fy-profile .action-btn { margin-left: 0 !important; }
+
+.fy-brief { margin-top: var(--space-md); border-block: 1px solid var(--rule); padding-block: var(--space-sm); }
+.fy-brief h3, .fy-outcomes h3 { font-size: 15px; font-weight: 600; margin: 0 0 var(--space-xs); }
+.fy-brief button, .fy-actions button { background: transparent; border: 0; color: var(--fg-dim); font: inherit; padding: 6px 0; text-align: left; cursor: pointer; }
+.fy-brief button { display: grid; grid-template-columns: 7em minmax(0, 1fr); align-items: baseline; width: 100%; gap: var(--space-xs); font-size: 14px; }
+.fy-brief span, .fy-new, .fy-actions [aria-pressed="true"], .fy-actions [aria-expanded="true"] { color: var(--accent); }
+.fy-brief b { color: var(--fg); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fy-brief button:hover b, .fy-actions button:enabled:hover { text-decoration: underline; text-underline-offset: 3px; color: var(--accent); }
+.fy-line, .fy-research, .fy-outcomes, .fy-profile-details { font-size: 14px; line-height: 1.7; color: var(--fg-dim); overflow-wrap: anywhere; }
+.fy-why, .fy-status, .fy-new { font-size: 13px; }
+.fy-why, .fy-line { margin: 0; }
+.fy-why { color: var(--fg-dim); overflow-wrap: anywhere; }
+.fy-research, .fy-outcomes { padding: var(--space-sm) 0; border-top: 1px solid var(--rule); }
+.fy-research p, .fy-outcomes p, .fy-profile-details p { margin: 0 0 var(--space-xs); }
+.fy-research ul { padding-inline-start: 1.4em; margin: var(--space-xs) 0; }
+.fy-research h5 { font-size: 14px; margin: var(--space-sm) 0 0; }
+.fy-status:empty, .fy-dismissed > :not(.fy-actions, .fy-status), .fy-dismissed .fy-actions > :not([data-fy-action="undo"]) { display: none; }
+.fy-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-md); font-size: 13px; }
+.fy-actions button { min-height: 36px; overflow-wrap: anywhere; }
+.fy-actions button:first-child { color: var(--accent); font-weight: 600; }
+.fy-actions button:disabled { cursor: default; color: var(--fg-mute); }
+.fy-card .fy-meta { flex-wrap: wrap; gap: 4px var(--space-sm); }
+.fy-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (max-width: 640px) {
+  .fy-brief button { grid-template-columns: 5.5em minmax(0, 1fr); min-height: 42px; }
+  .fy-actions { column-gap: var(--space-sm); }
+  .fy-actions button { min-height: 44px; }
+}
 .metric-stat-value { font-size: 22px; color: var(--fg); font-weight: 600; }
 .metric-stat-label, .metrics-block-title { font-size: 13px; }
 
