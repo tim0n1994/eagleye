@@ -24,7 +24,9 @@ function priority(row, lane) {
   const personal = Number.isFinite(row.relevance) ? row.relevance : quality;
   const base = lane === 'core' || lane === 'adjacent' ? personal : quality;
   const update = row.is_new && row.related_event ? 0.15 : 0;
-  const dispute = row.affinity > 0 && row.signal_type === 'contradiction' ? 0.08 : 0;
+  // A classification hint is not evidence of a disagreement. Give a small
+  // bump only to updates on stories the reader already engaged with.
+  const dispute = update && row.signal_type === 'contradiction' ? 0.02 : 0;
   return base + update + dispute + 0.15 * Number(Boolean(row.is_new)) - 0.25 * Number(Boolean(row.seen))
     + 0.07 * unit(row.novelty_score) + 0.05 * unit(row.actionability_score)
     + 0.04 * unit(row.cross_source_score) + 0.04 * unit(row.velocity_score);
@@ -92,7 +94,10 @@ function eventCard(members, hasSignal) {
     sources.add(key);
   }
   sources.delete('');
-  return { ...main, row: { ...main.row, lane: main.lane, evidence_count: ranked.length,
+  // Additional reporting is useful for comparison, without asserting that
+  // outlets reached the same conclusion or are independent.
+  const coverage = Math.min(0.03, 0.015 * Math.max(0, sources.size - 1));
+  return { ...main, score: main.score + coverage, row: { ...main.row, lane: main.lane, evidence_count: ranked.length,
     is_new: members.some(row => row.is_new), related_event: members.some(row => row.related_event),
     source_count: sources.size, evidence: [...distinct, ...other].slice(0, 6) } };
 }
