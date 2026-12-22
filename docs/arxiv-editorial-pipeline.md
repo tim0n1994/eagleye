@@ -22,7 +22,7 @@
 
 1. `shortlist` 只读查询 Eagleye 的论文与入库时间。限最近 48 小时，排除既往记录与已有成稿的 arXiv ID。标题和摘要的关注词、实验线索及主题分散度都参与排序。期次按美西日期，论文的提交日期另存。
 2. `daily` 从前三名中取第一篇有可回查正文证据的论文。支持人工从同一期选一至三篇并写一段自己的观察。读取 arXiv 版本化 HTML，失败后用 Poppler 的 `pdftotext` 读取 PDF 的前 24 页。人工选稿允许仅摘要输出，自动成稿要求方法或结果正文。
-3. 模型按一个证据编号体系写三个平台。程序按编号直接取出原文段落，并检查正文和图卡引用、论文链接、字段和 X 计权长度。审稿单列出原文位置、解读主张和摘录，方便人工核对指标上下文。结论和外推仍需审稿。
+3. 使用 `glm-5.4-ultra` 的定时任务先写公众号主稿并核对证据编号，再用这份主稿和证据生成 X、小红书和封面文案。每步最多尝试两次。主稿通过校验后保存在当期私有目录。任务重启时会检查模型、材料和写作提示是否匹配，重新校验后接着生成社交稿。程序检查正文和图卡引用、论文链接、字段和 X 计权长度。审稿单列出原文位置、解读主张和摘录，方便人工核对指标上下文。结论和外推仍需审稿。
 4. 内置封面用问题、机制、边界画一张解读示意图。图中没有合成实验数据，原论文的实验图表可以由作者选定并替换。公众号和小红书沿用 Eagleye 的 HTML、Markdown、PNG 排版。
 5. 每一期保存候选、可编辑稿件和发布包。重跑遇到现有稿件时保留用户的编辑。发布包只收录对外成品，证据审稿内容保留在期次目录中。
 
@@ -53,6 +53,8 @@ node scripts/arxiv-editorial.js pack --dir /path/to/editions/YYYY-MM-DD/成稿 -
 - `封面.png` 可以替换。用 `pack` 重排版并重新生成 ZIP，继续使用已存的证据和文字。
 - `证据与审稿.md` 用于确认四件事：题目是否兑现、方法解释是否符合原文、数字是否伴有基线和实验条件、限制有没有写明。
 
-日程可用 [systemd 用户服务](../deploy/thinkpad/eagleye-arxiv-editorial.service) 与 [定时器](../deploy/thinkpad/eagleye-arxiv-editorial.timer)。服务从私有运行目录执行锁定版本，每日美西时间 07:30 检查，成功产出后保留该期。模型失败时保留候选，日志可以用 `journalctl --user -u eagleye-arxiv-editorial.service` 查看。
+日程可用 [systemd 用户服务](../deploy/thinkpad/eagleye-arxiv-editorial.service) 与 [定时器](../deploy/thinkpad/eagleye-arxiv-editorial.timer)。服务通过 `~/.local/share/eagleye/arxiv-editorial-runtime/current` 软链指向与主站相同的 `main` release 执行锁定版本，每日美西时间 07:30 检查，成功产出后保留该期。服务失败后间隔两分钟补跑，三小时内最多启动两次。鉴权失败等终止错误直接退出。使用 `journalctl --user -u eagleye-arxiv-editorial.service` 查看主稿和社交稿各自的尝试、校验和恢复记录。
+
+生产定时稿的每次生成与重试都请求开启思考，申请 32,000 个输出 token，网关请求超时为 530 秒，客户端为 550 秒。日志中 `reasoning` 为 `observed` 表示回复携带思考内容或上游报告了正数推理 token。值为 `unreported` 表示该次响应缺少可确认思考的证据。
 
 沿用 [Cheerio](https://github.com/cheeriojs/cheerio) 抽取 HTML，[Poppler](https://poppler.freedesktop.org/) 读取 PDF，[twitter-text](https://github.com/twitter/twitter-text) 验证标准 X 帖计权长度，[resvg-js](https://github.com/thx/resvg-js) 和 [JSZip](https://github.com/Stuk/jszip) 绘制并打包，已有生产站的创作工作区和账号数据由原服务管理。

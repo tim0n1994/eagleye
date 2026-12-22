@@ -1,6 +1,8 @@
 [Unit]
 Description=Prepare Eagleye's daily arXiv editorial draft
 After=network-online.target
+StartLimitIntervalSec=3h
+StartLimitBurst=2
 
 [Service]
 Type=oneshot
@@ -8,5 +10,8 @@ WorkingDirectory=%h/.local/share/eagleye/arxiv-editorial-runtime/current
 EnvironmentFile=%h/.config/eagleye/arxiv-editorial.env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 UMask=0077
-TimeoutStartSec=12min
+TimeoutStartSec=45min
+Restart=on-failure
+RestartSec=2min
+RestartPreventExitStatus=78
 ExecStart=%h/.local/bin/node scripts/arxiv-editorial.js daily --out %h/.local/share/eagleye/arxiv-editorial
