@@ -10,6 +10,7 @@
 
 const Database = require('better-sqlite3');
 const { getDBPath } = require('../server/config');
+const { readMcpSwitch } = require('../server/db/mcp-switch');
 const { readRuntimeMonitor } = require('./runtime-monitor');
 
 const MAX_LIMIT = 200;
@@ -368,15 +369,7 @@ function jobStatus({ limit }) {
 }
 
 function isMcpEnabled() {
-  const row = getRoDB().prepare(
-    "SELECT value FROM user_data WHERE key = 'mcp_server_config' AND user_id = ''"
-  ).get();
-  if (!row) return true;
-  try {
-    return JSON.parse(row.value).enabled === true;
-  } catch {
-    return false;
-  }
+  return readMcpSwitch(getRoDB());
 }
 
 module.exports = {

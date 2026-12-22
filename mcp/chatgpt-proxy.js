@@ -30,6 +30,11 @@ function ensureSecret() {
 const TOKEN = readTrimmed(TOKEN_PATH);
 const SECRET = ensureSecret();
 const expectedSecretDigest = crypto.createHash('sha256').update(SECRET).digest();
+// A second, server-side credential is available only on the owner's private
+// ChatGPT connection. Never trust a client-supplied scope or forward its proof.
+const weeklySubject = process.env.EAGLEYE_MCP_WEEKLY_SUBJECT_SHA256;
+const weeklyKey = process.env.EAGLEYE_MCP_WEEKLY_KEY_FILE
+  ? readTrimmed(process.env.EAGLEYE_MCP_WEEKLY_KEY_FILE) : '';
 
 function secretMatches(candidate) {
   const provided = crypto.createHash('sha256').update(String(candidate || '')).digest();
@@ -43,12 +48,20 @@ function proxy(req, res) {
     res.end(JSON.stringify({ error: 'Not found' }));
     return;
   }
+  const headers = { ...req.headers, host: `${TARGET_HOST}:${TARGET_PORT}`, authorization: `Bearer ${TOKEN}` };
+  delete headers['x-eagleye-weekly-reader'];
+  const subject = req.headers['x-openai-subject'];
+  if (segments[1] === 'mcp' && req.method === 'POST' && subject && /^[a-f0-9]{64}$/.test(weeklySubject)
+      && /^[a-f0-9]{64}$/.test(weeklyKey) && weeklyKey !== TOKEN
+      && crypto.timingSafeEqual(crypto.createHash('sha256').update(subject).digest(), Buffer.from(weeklySubject, 'hex'))) {
+    headers['x-eagleye-weekly-reader'] = weeklyKey;
+  }
   const upstream = http.request({
     host: TARGET_HOST,
     port: TARGET_PORT,
     path: `/${segments[1]}`,
     method: req.method,
-    headers: { ...req.headers, host: `${TARGET_HOST}:${TARGET_PORT}`, authorization: `Bearer ${TOKEN}` },
+    headers,
   }, (upstreamRes) => {
     res.writeHead(upstreamRes.statusCode, upstreamRes.headers);
     upstreamRes.pipe(res);

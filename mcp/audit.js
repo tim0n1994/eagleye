@@ -16,6 +16,9 @@ const AUDIT_DB_PATH = process.env.EAGLEYE_MCP_AUDIT_PATH?.trim()
 let db = null;
 let insertStmt = null;
 const KNOWN_TOOLS = new Set(['system_overview', 'list_sources', 'search_items', 'get_item', 'list_digests', 'get_digest', 'search_topics', 'query_entities', 'llm_usage_stats', 'job_status', 'search', 'fetch', 'initialize/unknown', 'unparseable', 'batch_rejected']);
+KNOWN_TOOLS.add('weekly_search');
+KNOWN_TOOLS.add('weekly_read');
+KNOWN_TOOLS.add('publish_bloomtaxon_weekly');
 const KNOWN_STATUSES = new Set(['ok', 'bad_request', 'unauthorized', 'busy', 'error', 'protocol_error', 'tool_error']);
 
 function digest(value) {

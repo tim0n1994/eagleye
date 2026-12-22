@@ -98,9 +98,18 @@ function releaseSlot() {
   if (next) next.resolve();
 }
 
-function buildServer() {
+function weeklyReader(req, parsed) {
+  const digest = process.env.EAGLEYE_MCP_WEEKLY_KEY_SHA256;
+  const key = req.headers['x-eagleye-weekly-reader'];
+  const subject = req.headers['x-openai-subject'];
+  return !!subject && subject === parsed?.params?._meta?.['openai/subject']
+    && /^[a-f0-9]{64}$/.test(digest) && /^[a-f0-9]{64}$/.test(key) && key !== TOKEN
+    && crypto.timingSafeEqual(crypto.createHash('sha256').update(key).digest(), Buffer.from(digest, 'hex'));
+}
+
+function buildServer(weekly = false) {
   const server = new McpServer({ name: 'eagleye-readonly', version: '1.0.0' });
-  registerTools(server, enabledRef);
+  registerTools(server, enabledRef, weekly);
   return server;
 }
 
@@ -190,7 +199,14 @@ async function handleMcpPost(req, res) {
           errorText = 'tool_result_is_error';
         }
       });
-      const server = buildServer();
+      const weekly = weeklyReader(req, parsed);
+      if (weekly) res.setHeader('Cache-Control', 'private, no-store');
+      if (toolName === 'search_items' && parsed.params.arguments?.source_id?.startsWith?.('bloomtaxon-')) {
+        toolName = 'weekly_search';
+      } else if (toolName === 'get_item' && parsed.params.arguments?.id?.startsWith?.('bt:')) {
+        toolName = 'weekly_read';
+      }
+      const server = buildServer(weekly);
       await server.connect(transport);
       res.on('close', () => {
         transport.close();
