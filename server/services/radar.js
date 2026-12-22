@@ -1,7 +1,32 @@
 'use strict';
+const fs = require('node:fs');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { getDBPath } = require('../config');
+// KG metrics move with the two-hourly drainer, yet a fresh worker process pays
+// a cold index walk of many seconds. The last computed response is kept next to
+// the database so that a restart serves it at once while the worker refreshes.
+const SNAPSHOT_MAX_AGE_MS = 24 * 3600000;
+const SNAPSHOT_VIEWS = new Set(['kg-metrics']);
+function snapshotFile(view) { return getDBPath() + '.' + view + '.json'; }
+function loadSnapshot(view) {
+  try {
+    const data = JSON.parse(fs.readFileSync(snapshotFile(view), 'utf8'));
+    const at = Date.parse(data.computed_at || '');
+    return Number.isFinite(at) && data.tables && Array.isArray(data.coverage_by_source) ? { data, at } : null;
+  } catch { return null; }
+}
+function saveSnapshot(view, data) {
+  const file = snapshotFile(view);
+  const tmp = file + '.' + process.pid + '.tmp';
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    console.warn('[analytics snapshot]', error.message);
+    try { fs.unlinkSync(tmp); } catch { /* Nothing was written. */ }
+  }
+}
 // A cold graph scan must not occupy the dashboard queue or reset its deadline.
 function createReader(READ_TIMEOUT_MS) {
   // A speculative warmup that runs this long while a reader waits is abandoned.
@@ -18,6 +43,7 @@ function createReader(READ_TIMEOUT_MS) {
   // Keep completed responses on the HTTP thread: a synchronous worker refresh
   // must not make readers wait behind it, even when the worker snapshot expired.
   const responses = new Map();
+  const restored = new Set();
   const MAX_RESPONSES = 48;
   const MAX_STALE_MS = 10 * 60000;
   function cacheTTL(query) { return ['stats', 'quality', 'kg-metrics'].includes(query.view) ? 60000 : 300000; }
@@ -31,6 +57,7 @@ function createReader(READ_TIMEOUT_MS) {
     if (responses.size >= MAX_RESPONSES) responses.delete(responses.keys().next().value);
     const generated = Date.parse(data.computed_at || data.meta?.generated_at || '');
     responses.set(key, { data, at: Number.isFinite(generated) ? generated : Date.now(), retryAt: 0 });
+    if (SNAPSHOT_VIEWS.has(query.view)) saveSnapshot(query.view, data);
   }
   function drop(id) {
     const task = pending.get(id);
@@ -195,7 +222,17 @@ function createReader(READ_TIMEOUT_MS) {
   }
   function read(query, refreshAfterMs = cacheTTL(query), low = false) {
     const key = JSON.stringify(query);
-    const entry = responses.get(key);
+    let entry = responses.get(key);
+    // The snapshot is read once per process and key; a later miss is a real one.
+    if (!entry && SNAPSHOT_VIEWS.has(query.view) && !restored.has(key)) {
+      restored.add(key);
+      const saved = loadSnapshot(query.view);
+      if (saved && Date.now() - saved.at < SNAPSHOT_MAX_AGE_MS) {
+        responses.set(key, { data: saved.data, at: saved.at, retryAt: 0, boot: true });
+        console.log('[analytics snapshot] restored', { view: query.view, age_ms: Date.now() - saved.at });
+      }
+    }
+    entry = responses.get(key);
     // KG metrics are a dashboard read: the last snapshot is served while it is
     // refreshed. Nothing schedules from recent_runs (the drainer reads the
     // workload file itself), so a stale success cannot drive any work.
@@ -205,6 +242,15 @@ function createReader(READ_TIMEOUT_MS) {
       if (Date.now() - entry.at >= refreshAfterMs && Date.now() >= entry.retryAt) {
         entry.retryAt = Date.now() + 15000;
         refresh(query, key, true).catch(error => console.warn('[analytics refresh]', error.message));
+      }
+      return Promise.resolve(entry.data);
+    }
+    // A restored snapshot outlives the stale window once: the reader gets it at
+    // once and a refresh at reader priority runs behind it.
+    if (entry?.boot && Date.now() - entry.at < SNAPSHOT_MAX_AGE_MS) {
+      if (Date.now() >= entry.retryAt) {
+        entry.retryAt = Date.now() + 15000;
+        refresh(query, key, false).catch(error => console.warn('[analytics refresh]', error.message));
       }
       return Promise.resolve(entry.data);
     }
@@ -228,13 +274,14 @@ function startRadar() {
   // Warmups are speculative: a host under load makes each one time out, so
   // back off and leave the reader to real traffic for a while.
   let blockedUntil = 0;
-  const warm = (query, label) => readRadar(query, 5 * 60000, true).catch(error => {
+  const warm = (query, label, refreshAfterMs = 5 * 60000) => readRadar(query, refreshAfterMs, true).catch(error => {
     blockedUntil = Date.now() + 5 * 60000;
     console.warn('[analytics warmup]', label, error.message);
   });
   // Cold views cost seconds. Warm KG metrics once on their own reader, then
   // keep discover and stats fresh on the 30 s tick (each refreshes every 5 min).
-  warm({ view: 'kg-metrics' }, 'kg-metrics');
+  // A restored snapshot is refreshed at once instead of waiting for a reader.
+  warm({ view: 'kg-metrics' }, 'kg-metrics', 0);
   let discover = true;
   const tick = () => {
     if (Date.now() < blockedUntil) return;
