@@ -12,15 +12,18 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'physical-ai-feed-'));
 process.env.EAGLEYE_DB_PATH = path.join(directory, 'physical_ai_test.sqlite');
 
 const { getDB, closeDB } = require('../../db/connection');
-const registerPhysicalAiRoutes = require('../../routes/physical-ai');
+const { registerRoutes } = require('../../routes/api');
 const { getPhysicalAiSnapshot, getPhysicalAiItems } = require('../../services/physical-ai-feed');
 const { todayDigestDate } = require('../../services/date-contract');
 
 const hoursAgoIso = (hours) => (hours === null ? null : new Date(Date.now() - hours * 3600000).toISOString());
 const today = todayDigestDate();
 
+// Use the app's actual route table for every request. Registration loads
+// other route modules lazily, so perform it once with the other imports.
+const routes = {};
+registerRoutes(routes);
 let db;
-let routes;
 // Exact insert-time ISO timestamps, so assertions cannot drift by the
 // milliseconds between module load and request handling.
 const publishedById = new Map();
@@ -101,9 +104,6 @@ beforeAll(() => {
         'AI infrastructure update ' + i, today, '{}', hoursAgoIso(1), hoursAgoIso(1));
     }
   })();
-
-  routes = {};
-  registerPhysicalAiRoutes(routes);
 });
 
 afterAll(() => {
@@ -261,10 +261,7 @@ describe('GET /api/physical-ai', () => {
   });
 
   it('registers on the aggregated /api router so the standard auth gate applies', () => {
-    const api = require('../../routes/api');
-    const aggregated = {};
-    api.registerRoutes(aggregated);
-    expect(typeof aggregated['/api/physical-ai']).toBe('function');
+    expect(typeof routes['/api/physical-ai']).toBe('function');
   });
 
   // Runs last: it mutates fixtures. A slug with no sources record must report

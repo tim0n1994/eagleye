@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createRequire } = require('node:module');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -10,8 +11,10 @@ const { setTimeout: sleep } = require('node:timers/promises');
 
 function load(file, mocks = {}, env = {}) {
   const module = { exports: {} };
-  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../..', file), 'utf8'), {
-    module, require: name => name in mocks ? mocks[name] : require(name),
+  const filename = path.resolve(__dirname, '../..', file);
+  const localRequire = createRequire(filename);
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
+    module, require: name => name in mocks ? mocks[name] : localRequire(name),
     process: { env }, console: { log() {}, warn() {}, error() {} },
     AbortController, URL, Buffer, setTimeout, clearTimeout, setInterval, clearInterval,
   }, { filename: file });
@@ -43,6 +46,11 @@ function registry(fetch, env = {}) {
   // the Proxy connectors never call fetchURL, so no network is involved.
   mocks['../services/utils'] = require('../utils');
   mocks['../db/connection'] = { getDB: () => ({ prepare: () => ({ all: () => [{ slug: 'hacker-news' }, { slug: 'x-following' }] }) }) };
+  // Exercise actual slot acquisition and abort handling, with no persisted
+  // checkpoints for the synthetic connectors.
+  mocks['../services/collection-control'] = load('services/collection-control.js', {
+    '../db/connection': { getDB: () => null },
+  }, env);
   return { ...load('connectors/index.js', mocks, env), calls };
 }
 
@@ -235,9 +243,9 @@ test('fetchURL preabort sends no request and midflight abort closes HTTP', async
     await assert.rejects(utils.fetchURL(url, { signal: controller.signal }), { name: 'AbortError' });
     assert.equal(requests, 0);
     const active = new AbortController();
-    const incoming = once(server, 'request');
+    const incoming = once(server, 'request', { signal: AbortSignal.timeout(5000) });
     const pending = utils.fetchURL(url, { signal: active.signal });
-    await incoming;
+    await Promise.race([incoming, pending]);
     active.abort();
     await assert.rejects(pending, { name: 'AbortError' });
     await closed;

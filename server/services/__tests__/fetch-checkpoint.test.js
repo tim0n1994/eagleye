@@ -2,6 +2,7 @@
 /* global describe, it, expect, beforeEach, afterEach, vi */
 const Database = require('better-sqlite3');
 const Module = require('node:module');
+const { collectionControlFor, installCollectionState } = require('./helpers/collection-fixture.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -99,7 +100,9 @@ describe('fetchAllSources restart checkpoint integration', () => {
         };
       },
     });
+    const control = collectionControlFor(db);
     subject.require = id => {
+      if (id === '../services/collection-control') return control;
       if (id === '../db/connection') return { getDB: () => db };
       if (id === './base') return require('../../connectors/base');
       if (id.startsWith('./')) return connectorModule;
@@ -111,7 +114,8 @@ describe('fetchAllSources restart checkpoint integration', () => {
 
   beforeEach(() => {
     db = new Database(':memory:');
-    db.exec('CREATE TABLE sources (id INTEGER PRIMARY KEY, slug TEXT UNIQUE, is_active INTEGER NOT NULL)');
+    db.exec('CREATE TABLE sources (id INTEGER PRIMARY KEY, slug TEXT UNIQUE, is_active INTEGER NOT NULL, health_status TEXT, last_error_class TEXT)');
+    installCollectionState(db);
     const insert = db.prepare('INSERT INTO sources (slug, is_active) VALUES (?, 1)');
     for (const slug of ACTIVE_SOURCES) insert.run(slug);
     connectorCalls = [];

@@ -4,7 +4,7 @@ vi.mock('../pages/shared.js', async importOriginal => ({
   ...await importOriginal(),
   fetchJSON: vi.fn(),
 }));
-vi.mock('../i18n.js', () => ({ getLanguage: () => 'en', t: key => key }));
+import { setLanguage } from '../i18n.js';
 vi.mock('../router.js', () => ({ router: { onCleanup: vi.fn() } }));
 
 import { fetchJSON } from '../pages/shared.js';
@@ -21,6 +21,7 @@ let observerCallback;
 let observerDisconnect;
 beforeEach(() => {
   vi.clearAllMocks();
+  setLanguage('en');
   document.body.innerHTML = '<div id="pageContent"></div><div id="systemHealthPanel"></div>';
   window.history.replaceState({}, '', '/');
   observerDisconnect = vi.fn();
@@ -92,9 +93,10 @@ function installHomeResponses({ empty = false, failStats = false, paginate = fal
   }));
   fetchJSON.mockImplementation(async url => {
     if (url === '/api/sources') return { sources: [{ id: 's', slug: 'source', label: 'Source', is_active: 1 }] };
-    if (url === '/api/system/stats') {
+    if (url === '/api/system/stats') return { stats };
+    if (url === '/api/system/home') {
       if (failStats) throw new Error('HTTP 503');
-      return { stats: empty ? { ...stats, total_items: 0, latest_digest_date: null } : stats };
+      return { stats: { server_date: stats.server_date, latest_digest_date: empty ? null : stats.latest_digest_date, has_items: !empty } };
     }
     if (url.startsWith('/api/items?date=2026-09-08') || url.startsWith('/api/items?date=20260908')) return { items: [], total: 0 };
     if (url.includes('offset=60')) return { items: [{ ...items[0], id: 'item-60', title: 'Next page item' }], total: 61 };
@@ -110,8 +112,8 @@ describe('home real render and pagination', () => {
     installHomeResponses();
     await renderHome({});
     expect(fetchJSON).toHaveBeenCalledWith('/api/items?date=2026-08-01&limit=60');
-    expect(document.getElementById('homeFreshnessNotice').textContent).toContain('ARCHIVE · 2026-08-01');
-    expect(document.getElementById('homeLoadedCount').textContent).toContain('1 LOADED · 200 TOTAL FOR DATE');
+    expect(document.getElementById('homeFreshnessNotice').textContent).toContain('Archive / 2026-08-01');
+    expect(document.getElementById('homeLoadedCount').textContent).toContain('1 loaded / 200 for this date');
     expect(document.getElementById('pageContent').textContent).toContain('Historic item 0');
     const navigate = vi.fn();
     window.__router = { navigate };
@@ -125,7 +127,7 @@ describe('home real render and pagination', () => {
     await observerCallback([{ isIntersecting: true }]);
     expect(fetchJSON).toHaveBeenCalledWith('/api/items?date=2026-08-01&offset=60&limit=40');
     expect(document.querySelector('#section-Source .feed-list').children).toHaveLength(61);
-    expect(document.getElementById('homeLoadedCount').textContent).toContain('61 LOADED · 61 TOTAL');
+    expect(document.getElementById('homeLoadedCount').textContent).toContain('61 loaded / 61 for this date');
     expect(observerDisconnect).toHaveBeenCalled();
     expect(router.onCleanup).toHaveBeenCalled();
   });

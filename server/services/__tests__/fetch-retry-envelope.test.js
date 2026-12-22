@@ -20,6 +20,7 @@
  * sources 表为最小列集（含 043 的 last_fetch_duration_ms，供 R2 ⑤ 簿记照常工作）。
  * 全 mock：无真实网络；sleep 注入记录，不真等。
  */
+const { collectionControlFor, installCollectionState } = require('./helpers/collection-fixture.cjs');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -105,9 +106,12 @@ function minimalSourcesDB(slugs) {
     label TEXT,
     is_active INTEGER NOT NULL DEFAULT 1,
     last_attempt_at TEXT,
+    last_error_class TEXT,
+    health_status TEXT,
     consecutive_empty INTEGER NOT NULL DEFAULT 0,
     last_fetch_duration_ms INTEGER
   )`);
+  installCollectionState(db);
   const insert = db.prepare('INSERT INTO sources (id, slug, label) VALUES (?, ?, ?)');
   for (const slug of slugs) insert.run(`src-${slug}`, slug, slug);
   return db;
@@ -119,6 +123,7 @@ function minimalSourcesDB(slugs) {
  * 脚本用它调用 utils.fetchURL(url, { stats, signal, sleep })。
  */
 function harness(db, scripts) {
+  const control = collectionControlFor(db);
   const cache = new Map();
   const logs = [];
   const serverRoot = path.resolve(__dirname, '../..');
@@ -150,6 +155,8 @@ function harness(db, scripts) {
       performance,
       process: { env: {}, hrtime: process.hrtime, nextTick: process.nextTick },
       require(name) {
+        if (name === '../services/collection-control') return control;
+        if (name === '../services/specialist-sources') return require('../specialist-sources');
         if (name === '../db/connection') return { getDB: () => db };
         if (name === '../services/utils') return utils;
         if (name === '../services/date-contract') return require('../date-contract');

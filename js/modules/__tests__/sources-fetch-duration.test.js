@@ -26,7 +26,7 @@ vi.mock('../pages/shared.js', async importOriginal => ({
   ...await importOriginal(),
   fetchJSON: vi.fn(),
 }));
-vi.mock('../i18n.js', () => ({ getLanguage: () => 'en', t: key => key }));
+import { setLanguage } from '../i18n.js';
 vi.mock('../router.js', () => ({ router: { onCleanup: vi.fn() } }));
 
 import { fetchJSON } from '../pages/shared.js';
@@ -39,16 +39,16 @@ process.env.TZ = 'Asia/Shanghai'; // 生产服务时区（01:00 CST pipeline）
 const NOW = new Date('2026-10-19T17:00:00Z');
 
 const SOURCES = [
-  { id: 1, slug: 'fast-feed', label: 'Fast Feed', is_active: 1,
+  { id: 1, group: 'public', slug: 'fast-feed', label: 'Fast Feed', is_active: 1,
     today_items: 5, total_items: 90, last_fetched_at: '2026-10-19 16:30:00',
     last_fetch_duration_ms: 4200, trend: [] }, // 期望渲染 ~4.2s
-  { id: 2, slug: 'slow-crawl', label: 'Slow Crawl', is_active: 1,
+  { id: 2, group: 'public', slug: 'slow-crawl', label: 'Slow Crawl', is_active: 1,
     today_items: 0, total_items: 120, last_fetched_at: '2026-10-19 16:00:00',
     last_fetch_duration_ms: 19000, trend: [] }, // 期望渲染 ~19s
-  { id: 3, slug: 'never-measured', label: 'Never Measured', is_active: 1,
+  { id: 3, group: 'public', slug: 'never-measured', label: 'Never Measured', is_active: 1,
     today_items: 0, total_items: 45, last_fetched_at: '2026-10-19 15:00:00',
     last_fetch_duration_ms: null, trend: [] }, // 迁移后老行默认 NULL → 不渲染耗时项
-  { id: 4, slug: 'legacy-payload', label: 'Legacy Payload', is_active: 1,
+  { id: 4, group: 'public', slug: 'legacy-payload', label: 'Legacy Payload', is_active: 1,
     today_items: 1, total_items: 30, last_fetched_at: '2026-10-19 16:45:00',
     trend: [] }, // 字段缺失（老 API payload）→ 同上，不渲染、不崩溃
 ];
@@ -59,8 +59,8 @@ const DUR_19000 = /19([.,]0?)?\s*s\b|19000\s*ms/i;
 
 function durationStats(card) {
   if (!card) return [];
-  return [...card.querySelectorAll('.source-stat, [class*="duration"]')]
-    .filter(el => /⏱/.test(el.textContent) || /duration|耗时/i.test(el.textContent) || /duration/i.test(String(el.className)));
+  return [...card.querySelectorAll('.source-stat[title]')]
+    .filter(el => el.title === 'Latest fetch round duration (failures included)');
 }
 
 const cardFor = (label) => [...document.querySelectorAll('.source-card')]
@@ -68,6 +68,7 @@ const cardFor = (label) => [...document.querySelectorAll('.source-card')]
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setLanguage('en');
   document.body.innerHTML = '<div id="pageContent"></div>';
   window.history.replaceState({}, '', '/');
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -114,6 +115,6 @@ describe('Round2 ⑤ — /sources 页展示每源抓取耗时', () => {
     expect(document.querySelectorAll('.source-card')).toHaveLength(SOURCES.length);
     const fast = cardFor('Fast Feed');
     expect(fast.textContent).toMatch(/5\s+today/i);
-    expect(fast.textContent).toMatch(/📊\s*90/);
+    expect(fast.textContent).toMatch(/90 total/);
   });
 });

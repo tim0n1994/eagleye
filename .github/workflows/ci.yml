@@ -51,6 +51,13 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npm test
+      - name: Ensure the PDF validator is available
+        run: |
+          if ! command -v pdfinfo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          pdfinfo -v
       - run: npm run test:pipeline
 
   knip:

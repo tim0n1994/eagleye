@@ -52,6 +52,7 @@
  */
 const https = require('https');
 const path = require('path');
+const { collectionControlFor } = require('./helpers/collection-fixture.cjs');
 const fs = require('fs');
 const vm = require('vm');
 const { EventEmitter } = require('events');
@@ -171,8 +172,9 @@ function settle(promise, label) {
  *    stats/signal/deadline 全走 ambient —— 零改动 connector 的真实姿势；
  *  - '../db/connection' → { getDB: () => null }：簿记 best-effort no-op。
  */
-function fetchSourceHarness({ env = {}, clock, sleep, testUrl = TEST_URL }) {
+function fetchSourceHarness({ env = {}, clock, sleep, testUrl }) {
   const serverRoot = path.resolve(__dirname, '../..');
+  const control = collectionControlFor(null);
   const cache = new Map();
   class VDate extends RealDate {
     constructor(...args) { super(...(args.length ? args : [clock.now()])); }
@@ -196,6 +198,8 @@ function fetchSourceHarness({ env = {}, clock, sleep, testUrl = TEST_URL }) {
       performance: { now: () => clock.now() },
       process: { env: { ...env } },
       require(name) {
+        if (name === '../services/collection-control') return control;
+        if (name === '../services/specialist-sources') return require('../specialist-sources');
         if (name === '../db/connection') return { getDB: () => null };
         if (name === '../services/utils') return utils;
         if (name === '../services/date-contract') return require('../date-contract');
@@ -323,7 +327,7 @@ describe('案1 fetchSource 层 — 每源预算（SOURCE_TIMEOUT_MS）传入 fet
       { error: resetError(1) }, { error: resetError(2) }, { error: resetError(3) }, { error: resetError(4) },
     ], null);
     const { sleep, sleeps } = sleepRecorder(clock);
-    const h = fetchSourceHarness({ env: { SOURCE_TIMEOUT_MS: '40000' }, clock, sleep });
+    const h = fetchSourceHarness({ env: { SOURCE_TIMEOUT_MS: '40000' }, clock, sleep, testUrl: 'https://short-budget.example.test/items' });
     const outcome = await settle(
       h.registry.fetchSource('physical-ai-humanoid', '2026-10-22', { returnDetails: true }),
       'src-①',
@@ -343,7 +347,7 @@ describe('案1 fetchSource 层 — 每源预算（SOURCE_TIMEOUT_MS）传入 fet
       { error: resetError(1) }, { error: resetError(2) }, { error: resetError(3) }, { error: resetError(4) },
     ], null);
     const { sleep, sleeps } = sleepRecorder(clock);
-    const h = fetchSourceHarness({ env: {}, clock, sleep }); // 无 SOURCE_TIMEOUT_MS → 默认 180000
+    const h = fetchSourceHarness({ env: {}, clock, sleep, testUrl: 'https://full-budget.example.test/items' }); // 无 SOURCE_TIMEOUT_MS → 默认 180000
     const outcome = await settle(
       h.registry.fetchSource('physical-ai-humanoid', '2026-10-22', { returnDetails: true }),
       'src-②',

@@ -38,6 +38,7 @@ const Module = require('node:module');
 const X_FOLLOWING_PATH = path.resolve(import.meta.dirname, '../../connectors/x-following.js');
 const INDEX_PATH = path.resolve(import.meta.dirname, '../../connectors/index.js');
 
+const { installCollectionState } = require('./helpers/collection-fixture.cjs');
 const { getDB, closeDB } = require('../../db/connection');
 const previousDbPath = process.env.EAGLEYE_DB_PATH;
 let hermeticDbDir = null;
@@ -113,7 +114,8 @@ describe('Round 2 ① pipeline 在 feed 模式下不含 X 抓取', () => {
     hermeticDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eagleye-x-pipeline-'));
     process.env.EAGLEYE_DB_PATH = path.join(hermeticDbDir, 'hermetic.sqlite');
     const db = getDB();
-    db.exec('CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, slug TEXT UNIQUE, is_active INTEGER DEFAULT 1)');
+    db.exec('CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, slug TEXT UNIQUE, is_active INTEGER DEFAULT 1, health_status TEXT, last_error_class TEXT)');
+    installCollectionState(db);
     // x-following 保持 is_active=1：正因为它仍注册且激活，feed 模式的「跳过」
     // 才必须来自模式开关，而不是靠运营手段把源下线。lobsters 作对照源。
     db.prepare("INSERT OR REPLACE INTO sources (id, slug, is_active) VALUES ('src-x', 'x-following', 1)").run();

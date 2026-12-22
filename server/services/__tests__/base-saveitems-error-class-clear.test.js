@@ -31,6 +31,7 @@
  */
 process.env.TZ = 'Asia/Shanghai';
 
+const { collectionControlFor } = require('./helpers/collection-fixture.cjs');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -80,6 +81,7 @@ function fakeClockDb(rawDb) {
 /* ---------- vm harness（模式照 base-saveitems-round1-1-bookkeeping.test.js）---------- */
 function harness(rawDb, options = {}) {
   const db = fakeClockDb(rawDb);
+  const control = collectionControlFor(db);
   const cache = new Map();
   const logs = [];
   const batches = options.batches || {}; // slug -> 原始条目数组（或 Error 使 fetch 抛错）
@@ -105,6 +107,8 @@ function harness(rawDb, options = {}) {
       Date: globalThis.Date, // 钉死的假时钟（vi.setSystemTime）
       process: { env: {} },
       require(name) {
+        if (name === '../services/collection-control') return control;
+        if (name === '../services/specialist-sources') return require('../specialist-sources');
         if (name === '../db/connection') return { getDB: () => db };
         if (name === '../services/utils') return utils;
         if (name === '../services/date-contract') return require('../date-contract');
@@ -232,9 +236,10 @@ describe('Round1.1 Q2 — a new-content round clears last_error_class (01:00 CST
         { title: 'Fresh but doomed', url: 'https://example.com/q2-doomed', publishedAt: PUBLISHED_N, score: 1 },
       ] },
     });
-    const r1 = await doomed.registry.fetchSource('hacker-news', R2_DIGEST, { returnDetails: true });
-    expect(r1.inserted).toBe(0);
-    expect(r1.error, '前置：saveItems 吞掉事务错误 → details.error（证明确实走了 catch 路径）').toBeTruthy();
+    await expect(doomed.registry.fetchSource('hacker-news', R2_DIGEST, { returnDetails: true }))
+      .rejects.toThrow('outbox write failed');
+    expect(db.prepare('SELECT id FROM information_items WHERE canonical_url = ?')
+      .get('https://example.com/q2-doomed')).toBeUndefined();
     const afterError = hnRow();
     expect(typeof afterError.last_error_class, '前置（Round 1.1 已实现）：事务失败轮同样记录 error_class').toBe('string');
     expect(afterError.last_error_class.length > 0).toBe(true);

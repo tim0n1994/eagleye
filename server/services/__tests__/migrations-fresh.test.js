@@ -28,7 +28,10 @@ describe('complete migrations on fresh and legacy SQLite databases', () => {
   afterEach(() => { db.close(); vi.restoreAllMocks(); });
 
   function expectAllApplied() {
-    expect(files).toHaveLength(49); // includes the two Physical AI resource sources
+    // Pin the historical sequence, including its two intentional gaps. New
+    // migrations are covered by the complete marker comparison below.
+    const numbered = files.map(file => Number(file.slice(0, 3)));
+    expect(numbered.slice(0, 65)).toEqual(Array.from({ length: 65 }, (_, i) => i < 34 ? i + 1 : i + 3));
     expect(db.prepare('SELECT name FROM _migrations ORDER BY name').all().map(row => row.name)).toEqual(files);
     expect(db.pragma('foreign_key_check')).toEqual([]);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
@@ -38,11 +41,12 @@ describe('complete migrations on fresh and legacy SQLite databases', () => {
     expect(db.pragma('table_info(sources)').map(column => column.name)).toContain('expected_interval_hours');
     expect(db.prepare("SELECT expected_interval_hours FROM sources WHERE slug='x-following'").get())
       .toEqual({ expected_interval_hours: 2 });
-    expect(db.prepare("SELECT is_active FROM sources WHERE slug='startup-archive'").get())
-      .toEqual({ is_active: 0 });
+    // Migration 054 restored the publisher's RSS endpoint.
+    expect(db.prepare("SELECT is_active, connector_type, feed_url FROM sources WHERE slug='startup-archive'").get())
+      .toEqual({ is_active: 1, connector_type: 'rss', feed_url: 'https://rss.beehiiv.com/feeds/67Ef5Nsjmw.xml' });
   }
 
-  it('applies all 36 migrations to an empty database and skips their markers on restart', () => {
+  it('applies all migrations to an empty database and skips their markers on restart', () => {
     migrations.runMigrations();
     expectAllApplied();
     expect(db.pragma('table_info(user_data)').map(column => column.name)).toEqual(['key', 'user_id', 'value']);

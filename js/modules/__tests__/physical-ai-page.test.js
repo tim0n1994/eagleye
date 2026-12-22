@@ -4,6 +4,7 @@ import { setLanguage } from '../i18n.js';
 
 const response = data => ({ ok: true, json: async () => data });
 const categories = [
+  { key: 'engineering', source_slug: 'physical-ai-open-github', count: 0, is_active: 1 },
   { key: 'research', source_slug: 'physical-ai-arxiv', count: 32, is_active: 1 },
   { key: 'humanoid', source_slug: 'physical-ai-humanoid', count: 7, is_active: 1 },
   { key: 'open', source_slug: null, count: 0, is_active: 0 },
@@ -33,9 +34,9 @@ describe('physical AI topic briefing', () => {
     expect(Object.fromEntries(query)).toMatchObject({ category: 'all', days: '30', limit: '24', offset: '0' });
     expect(document.querySelector('.education-hero h2').textContent).toBe('具身智能情报');
     const cards = [...document.querySelectorAll('.education-overview-card')];
-    expect(cards).toHaveLength(4);
-    expect(cards[0].textContent).toContain('32');
-    expect(cards[2].textContent).toContain('信息源已停用');
+    expect(cards.map(card => new URL(card.href).searchParams.get('category'))).toEqual(categories.map(row => row.key));
+    expect(document.querySelector('.education-overview-card[href*="category=research"] strong').textContent).toBe('32');
+    expect(document.querySelector('.education-overview-card[href*="category=open"]').textContent).toContain('信息源已停用');
     expect(document.querySelector('.education-results-count').textContent).toContain('39 条');
     expect(document.querySelector('.pa-item h3 a').textContent).toContain('灵巧操作研究');
     expect(document.querySelector('.pa-item h3 a').href).toBe(baseItem.canonical_url);
@@ -86,7 +87,7 @@ describe('physical AI topic briefing', () => {
     await renderPhysicalAI();
     expect(document.querySelector('.pa-item')).not.toBeNull();
     expect(document.querySelector('.pa-item p').textContent).toContain('原文摘要 产业动态原文摘要');
-    expect(document.querySelectorAll('.education-overview-card')[2].textContent).toContain('信息源已停用');
+    expect(document.querySelector('.education-overview-card[href*="category=open"]').textContent).toContain('信息源已停用');
   });
 
   it('ignores an invalid collection date instead of requesting a malformed snapshot', async () => {

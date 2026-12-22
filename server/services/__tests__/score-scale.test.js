@@ -30,7 +30,9 @@ describe('REST API score-scale declarations (plan OBS-08 / T03)', () => {
 
   beforeEach(() => {
     db = new Database(':memory:');
-    db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations/001_initial_schema.sql'), 'utf8'));
+    for (const name of ['001_initial_schema.sql', '002_i18n_translations.sql']) {
+      db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations', name), 'utf8'));
+    }
     db.prepare("INSERT INTO sources (id, slug, label) VALUES ('s1', 'hn', 'Hacker News')").run();
     db.prepare("INSERT INTO information_items (id, source_id, canonical_url, title, digest_date, score) VALUES ('i1', 's1', 'https://example.com/a', 'A story', '2026-09-09', 887517.313)").run();
   });

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
  *      （占位真值口径与 /api/items exclude_placeholders 一致: true/1/'true'）。
  *   3. 损坏 JSON 保守保留该行，不因解析失败丢历史。
  * 其他源两条分支行为完全不变（date 分支 score DESC，重复/占位行照常返回）。
- * fixture: 001+002 迁移 + duplicate_of 列 + signal_scores 表。内存库，
+ * fixture: 001+002+055 迁移 + duplicate_of 列 + signal_scores 表。内存库，
  * 绝不触生产库。
  */
 
@@ -19,7 +19,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 
-const MIGRATIONS = ['001_initial_schema.sql', '002_i18n_translations.sql'].map(name =>
+const MIGRATIONS = ['001_initial_schema.sql', '002_i18n_translations.sql', '055_collection_state.sql'].map(name =>
   fs.readFileSync(path.resolve(__dirname, '../../migrations/', name), 'utf8'));
 
 function makeRes() {
@@ -40,6 +40,7 @@ function sourceRoutes(db) {
     if (id === '../services/date-contract') return require('../date-contract');
     if (id === '../services/scheduler') return { getConfig: () => ({}), expectedIntervalHours: () => null };
     if (id === '../services/source-health') return { expectedIntervalForSource: () => ({ hours: null, basis: 'unknown' }) };
+    if (id === '../services/source-architecture') return require('../source-architecture');
     if (id === '../services/utils') return require('../../services/utils');
     throw new Error('Unmocked route dependency: ' + id);
   };

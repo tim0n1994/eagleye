@@ -282,16 +282,18 @@ describe('P0 B① per-feed 超时保护 — 挂死 feed 不得吃穿整源预算
     vi.spyOn(Date, 'now').mockImplementation(clock.now);
     process.env.FETCH_TIMEOUT_MS = '3000';
 
+    // This case has its own virtual clock and an independent host pacing slot.
+    const goodURL = 'https://good-after-reset.example.test/rss.xml';
     const resetErr = new Error('read ECONNRESET [feed-reset]');
     resetErr.code = 'ECONNRESET';
     const FIXTURE_FEEDS = [
       { name: 'Dead Reset Feed', url: RESET_URL, lang: 'zh' },
-      { name: 'Good Feed A', url: GOOD_A_URL, lang: 'zh' },
+      { name: 'Good Feed A', url: goodURL, lang: 'zh' },
     ];
     const calls = [];
     installTransport((key) => {
       if (key === urlKey('reset.example.test', '/rss.xml')) return { error: resetErr };
-      if (key === urlKey('good-a.example.test', '/rss.xml')) return { status: 200, body: feedBody(clock, GOOD_A_TITLE) };
+      if (key === urlKey('good-after-reset.example.test', '/rss.xml')) return { status: 200, body: feedBody(clock, GOOD_A_TITLE) };
       return null;
     }, calls);
 
@@ -307,7 +309,7 @@ describe('P0 B① per-feed 超时保护 — 挂死 feed 不得吃穿整源预算
     expect(r.ok, `${RED}: ①b connector.fetch 必须在守卫内结束 —— ECONNRESET 属可重试类，现行实现（无 per-feed 预算上限）会让 withFetchRetry 走 10s/45s 真实退避（无注入 sleep 可用），一个拒连 feed 即吃穿整源预算（10-23 01:00 事故：OFweek×3 ≈100s+）。err=${r.err && r.err.message}`).toBe(true);
 
     const items = Array.isArray(r.body) ? r.body : [];
-    expect(calls.some(c => c.key === urlKey('good-a.example.test', '/rss.xml')), `${RED}: ①b 拒连风暴 feed 被放弃后，好 feed 仍必须被请求（per-feed deadline 应让"10s 退避+15s 请求"装不进剩余预算而跳过重试，直接以最后错误结束该 feed）；实际请求: ${calls.map(c => c.key).join(', ')}`).toBe(true);
+    expect(calls.some(c => c.key === urlKey('good-after-reset.example.test', '/rss.xml')), `${RED}: ①b 拒连风暴 feed 被放弃后，好 feed 仍必须被请求（per-feed deadline 应让"10s 退避+15s 请求"装不进剩余预算而跳过重试，直接以最后错误结束该 feed）；实际请求: ${calls.map(c => c.key).join(', ')}`).toBe(true);
     expect(items.some(i => i.title === GOOD_A_TITLE), `${RED}: ①b 好 feed 条目必须被采集；实际 items=${JSON.stringify(items.map(i => i.title))}`).toBe(true);
     expect(clock.peek(), `${RED}: ①b 单 feed 的退避成本必须有界 —— resolve 时虚拟时钟 ${clock.peek()} 已达/超过源级 deadline ${deadline}（退避不得吃穿整源预算）`).toBeLessThan(deadline);
   });

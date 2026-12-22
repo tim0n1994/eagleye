@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderRegister } from '../pages/misc.js';
 import { setLanguage } from '../i18n.js';
 
-const response = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
+const response = (data, status = 200) => Response.json(data, { status });
 beforeEach(() => {
   setLanguage('en');
   document.body.innerHTML = '<main id="pageContent"></main>';
@@ -10,6 +10,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   delete window.__regEmail;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   document.body.innerHTML = '';
 });
@@ -30,6 +31,7 @@ describe('registration email recovery', () => {
   });
 
   it('resends with the entered email and opens verification only after successful HTTP response', async () => {
+    vi.useFakeTimers();
     let finish;
     vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { finish = resolve; })));
     await renderRegister({});
@@ -47,6 +49,9 @@ describe('registration email recovery', () => {
     await vi.waitFor(() => expect(document.querySelector('#verifySection').style.display).toBe('block'));
     expect(window.__regEmail).toBe('reader@example.com');
     expect(document.querySelector('#regDeliveryStatus').textContent).toContain('If registration is pending');
+    expect(document.querySelector('#regResend').disabled).toBe(true);
+    expect(document.querySelector('#regResend').textContent).toBe('Resend in 60s');
+    vi.advanceTimersByTime(60000);
     expect(document.querySelector('#regResend').disabled).toBe(false);
   });
 
@@ -64,6 +69,7 @@ describe('registration email recovery', () => {
     document.querySelector('#regResend').click();
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(document.querySelector('#authError').textContent).toContain('contact administrator'));
+    expect(document.querySelector('#regResend').disabled).toBe(false);
     expect(document.querySelector('#verifySection').style.display).toBe('none');
   });
 });

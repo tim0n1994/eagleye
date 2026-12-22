@@ -88,8 +88,12 @@ function buildMockD3() {
 describe('KnowledgeGraph', () => {
   let container;
   let graph;
+  let theme;
 
   beforeEach(() => {
+    theme = document.createElement('style');
+    theme.textContent = ':root { --accent: #a95a26; --sea: #2864a0; --color-success: #286f44; --chart-violet: #924cb5; --fg-mute: #767676; --color-warning: #ba8128; --rule-light: #a6a298; }';
+    document.head.appendChild(theme);
     container = document.createElement('div');
     container.id = 'test-graph';
     container.style.width = '800px';
@@ -103,6 +107,7 @@ describe('KnowledgeGraph', () => {
   });
 
   afterEach(() => {
+    theme.remove();
     container.remove();
     // @ts-expect-error — cleanup mock
     delete window.d3;
@@ -172,57 +177,57 @@ describe('KnowledgeGraph', () => {
   // ─── _nodeColor ──────────────────────────────────────────
 
   it('returns orange for topic nodes', () => {
-    expect(graph._nodeColor({ type: 'topic' })).toBe('#ff6600');
+    expect(graph._nodeColor({ type: 'topic' })).toBe('#a95a26');
   });
 
   it('returns blue for entity nodes', () => {
-    expect(graph._nodeColor({ type: 'entity' })).toBe('#4fc3f7');
+    expect(graph._nodeColor({ type: 'entity' })).toBe('#2864a0');
   });
 
   it('returns green for tag nodes', () => {
-    expect(graph._nodeColor({ type: 'tag' })).toBe('#81c784');
+    expect(graph._nodeColor({ type: 'tag' })).toBe('#286f44');
   });
 
   it('returns purple for item nodes', () => {
-    expect(graph._nodeColor({ type: 'item' })).toBe('#ba68c8');
+    expect(graph._nodeColor({ type: 'item' })).toBe('#924cb5');
   });
 
   it('returns gray for unknown node types', () => {
-    expect(graph._nodeColor({ type: 'unknown' })).toBe('#999999');
+    expect(graph._nodeColor({ type: 'unknown' })).toBe('#767676');
   });
 
   it('returns gray for missing type', () => {
-    expect(graph._nodeColor({})).toBe('#999999');
+    expect(graph._nodeColor({})).toBe('#767676');
   });
 
   // ─── _edgeColor ──────────────────────────────────────────
 
   it('returns blue for item_mentions_entity edges', () => {
-    expect(graph._edgeColor({ type: 'item_mentions_entity' })).toBe('#4fc3f7');
+    expect(graph._edgeColor({ type: 'item_mentions_entity' })).toBe('#2864a0');
   });
 
   it('returns orange for item_belongs_topic edges', () => {
-    expect(graph._edgeColor({ type: 'item_belongs_topic' })).toBe('#ff6600');
+    expect(graph._edgeColor({ type: 'item_belongs_topic' })).toBe('#a95a26');
   });
 
   it('returns green for entity_related_entity edges', () => {
-    expect(graph._edgeColor({ type: 'entity_related_entity' })).toBe('#81c784');
+    expect(graph._edgeColor({ type: 'entity_related_entity' })).toBe('#286f44');
   });
 
   it('returns amber for topic_related_topic edges', () => {
-    expect(graph._edgeColor({ type: 'topic_related_topic' })).toBe('#ffa726');
+    expect(graph._edgeColor({ type: 'topic_related_topic' })).toBe('#ba8128');
   });
 
   it('returns fallback for unknown edge types', () => {
-    expect(graph._edgeColor({ type: 'unknown' })).toBe('#555555');
+    expect(graph._edgeColor({ type: 'unknown' })).toBe('#a6a298');
   });
 
   it('uses edge_type property when type is missing', () => {
-    expect(graph._edgeColor({ edge_type: 'item_mentions_entity' })).toBe('#4fc3f7');
+    expect(graph._edgeColor({ edge_type: 'item_mentions_entity' })).toBe('#2864a0');
   });
 
   it('returns fallback for missing type', () => {
-    expect(graph._edgeColor({})).toBe('#555555');
+    expect(graph._edgeColor({})).toBe('#a6a298');
   });
 
   // ─── setOnNodeClick ──────────────────────────────────────

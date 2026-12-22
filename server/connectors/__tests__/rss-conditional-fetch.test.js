@@ -1,5 +1,5 @@
 // @vitest-environment node
-/* global describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi */
+/* global describe, it, expect, beforeAll, afterAll, beforeEach, afterEach */
 
 /**
  * Round 2 · ③ RSS 条件请求（ETag / Last-Modified + 304）— 契约测试（RED 先行）
@@ -33,7 +33,7 @@ const path = require('path');
 const vm = require('vm');
 const http = require('http');
 const Database = require('better-sqlite3');
-const { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } = globalThis;
+const { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } = globalThis;
 
 const dateContract = require('../../services/date-contract');
 const utils = require('../../services/utils');
@@ -115,7 +115,7 @@ function buildHarness(db, env = {}) {
       console: { log() {}, warn() {}, error() {} },
       URL,
       fetch: globalThis.fetch, // GREEN 阶段 rss.js 若直接用原生 fetch，同样真连本地 server
-      Date: globalThis.Date,   // vi 假时钟
+      Date: globalThis.Date,
       AbortController: globalThis.AbortController,
       setTimeout,
       clearTimeout,
@@ -126,6 +126,8 @@ function buildHarness(db, env = {}) {
         if (name === '../services/utils' || name === './utils') return utils;
         if (name === '../services/date-contract' || name === './date-contract') return dateContract;
         if (name === "../services/secret-redaction") return require("../../services/secret-redaction"); // 案2 redaction lane: rss writeCondState 写库前脱敏（真实模块，纯叶子）
+        if (name === '../services/x-following-config') return { readBlocklist: () => new Set(), isBlocked: () => false };
+        if (name === '../services/outbox') return require('../../services/outbox');
         if (name === './base') return load('connectors/base.js');
         if (name === './rss') return load('connectors/rss.js');
         throw new Error(`Unexpected require ${name} from ${relativePath}`);
@@ -143,7 +145,12 @@ async function fetchRound(db, slug, env) {
   const { RSSConnector } = buildHarness(db, env).load('connectors/rss.js');
   const conn = new RSSConnector(slug);
   try {
-    return { err: null, items: await conn.fetch(DIGEST) };
+    const stats = {};
+    const items = await conn.fetch(DIGEST, { stats });
+    const saved = conn.saveItems(items, { returnDetails: true });
+    if (saved.failed || saved.error || saved.skipped) throw new Error(saved.error || 'Incomplete RSS round');
+    for (const commit of stats.commitValidators || []) commit();
+    return { err: null, items };
   } catch (e) {
     return { err: e };
   }
@@ -164,10 +171,12 @@ describe('Round2 ③ RSS conditional requests (ETag / Last-Modified / 304 / RSS_
     await new Promise((resolve) => feedServer.server.close(resolve));
   });
   beforeEach(() => {
-    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    feedServer.state.etags['/a.xml'] = '"etag-a-v1"';
     feedServer.state.requests.length = 0; // 每用例隔离 server 侧观测（server 本身复用）
     db = new Database(':memory:');
-    db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations/001_initial_schema.sql'), 'utf8'));
+    for (const file of ['001_initial_schema.sql', '033_item_time_contract.sql', '040_outbox.sql']) {
+      db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations', file), 'utf8'));
+    }
     // user_data（028 迁移后的形态）：ETag/Last-Modified 持久层的常规落点，
     // 供 GREEN 实现使用；本测试不检查存储介质，只检查跨实例行为。
     db.exec(`CREATE TABLE IF NOT EXISTS user_data (key TEXT, user_id TEXT DEFAULT '', value TEXT, PRIMARY KEY (key, user_id))`);
@@ -178,7 +187,6 @@ describe('Round2 ③ RSS conditional requests (ETag / Last-Modified / 304 / RSS_
   });
   afterEach(() => {
     db.close();
-    vi.useRealTimers();
   });
 
   it('C1: default-on — second round replays the stored ETag as If-None-Match (across a fresh connector/module graph)', async () => {

@@ -49,6 +49,7 @@
  */
 process.env.TZ = 'Asia/Shanghai';
 
+const { collectionControlFor } = require('./helpers/collection-fixture.cjs');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -111,6 +112,7 @@ function fakeClockDb(rawDb) {
  *    事务失败路径（情形 4 的 base.js catch）。 */
 function harness(rawDb, options = {}) {
   const db = fakeClockDb(rawDb);
+  const control = collectionControlFor(db);
   const cache = new Map();
   const logs = [];
   const batches = options.batches || {}; // slug -> 原始条目数组（或 Error 使 fetch 抛错）
@@ -136,6 +138,8 @@ function harness(rawDb, options = {}) {
       Date: globalThis.Date, // 钉死的假时钟（vi.setSystemTime）
       process: { env: {} },
       require(name) {
+        if (name === '../services/collection-control') return control;
+        if (name === '../services/specialist-sources') return require('../specialist-sources');
         if (name === '../db/connection') return { getDB: () => db };
         if (name === '../services/utils') return utils;
         if (name === '../services/date-contract') return require('../date-contract');
@@ -330,9 +334,10 @@ describe('Round1.1 source round bookkeeping semantics (01:00 CST, TZ=Asia/Shangh
           { title: 'Fresh but doomed', url: 'https://example.com/doomed', publishedAt: PUBLISHED_N },
         ] },
       });
-      const r = await h.registry.fetchSource('hacker-news', R2_DIGEST, { returnDetails: true });
-      expect(r.inserted).toBe(0);
-      expect(r.error, '前置：saveItems 吞掉事务错误 → details.error（证明确实走了 catch 路径）').toBeTruthy();
+      await expect(h.registry.fetchSource('hacker-news', R2_DIGEST, { returnDetails: true }))
+        .rejects.toThrow('outbox write failed');
+      expect(db.prepare('SELECT id FROM information_items WHERE canonical_url = ?')
+        .get('https://example.com/doomed')).toBeUndefined();
 
       const row = hnRow();
       expect(row.last_attempt_at, '前置（现行行为）：事务失败轮也必写 last_attempt_at').toBe(NOW_SQL);

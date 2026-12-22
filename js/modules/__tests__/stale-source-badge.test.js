@@ -34,7 +34,7 @@ vi.mock('../pages/shared.js', async importOriginal => ({
   ...await importOriginal(),
   fetchJSON: vi.fn(),
 }));
-vi.mock('../i18n.js', () => ({ getLanguage: () => 'en', t: key => key }));
+import { setLanguage } from '../i18n.js';
 vi.mock('../router.js', () => ({ router: { onCleanup: vi.fn() } }));
 
 import { fetchJSON } from '../pages/shared.js';
@@ -58,7 +58,7 @@ const SOURCES = [
   // 01:00 CST boundary fixture #1: 47h since last successful fetch -> still fresh
   { id: 3, slug: 'within-47h', label: 'Within Window', is_active: 1,
     today_items: 0, total_items: 45, last_fetched_at: isoFromNow(47) },
-  { id: 4, slug: 'never-fetched', label: 'Never Fetched', is_active: 1,
+  { id: 4, slug: 'never-fetched', label: 'Never Succeeded', is_active: 1,
     today_items: 0, total_items: 30, last_fetched_at: null },
   { id: 5, slug: 'exactly-48h', label: 'Exact Boundary', is_active: 1,
     today_items: 0, total_items: 20, last_fetched_at: isoFromNow(48) },
@@ -70,7 +70,12 @@ const SOURCES = [
     today_items: 0, total_items: 25, last_fetched_at: '2026-10-18 00:00:00' }, // now−41h UTC
   { id: 7, slug: 'sqlite-stale-49h', label: 'SQLite Stale', is_active: 1,
     today_items: 0, total_items: 35, last_fetched_at: '2026-10-17 16:00:00' }, // now−49h UTC
-];
+  { id: 8, slug: 'awaiting-first', label: 'Awaiting Feed', is_active: 1,
+    today_items: 0, total_items: 0, last_fetched_at: null },
+].map(source => ({
+  ...source, group: 'public',
+  last_attempt_at: source.slug === 'never-fetched' ? isoFromNow(1) : source.last_fetched_at,
+}));
 
 const digestItem = (slug, sourceLabel, title) => ({
   id: `${slug}-item-1`,
@@ -96,6 +101,7 @@ const sectionFor = (label) => [...document.querySelectorAll('.source-section')]
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setLanguage('en');
   document.body.innerHTML = '<div id="pageContent"></div>';
   window.history.replaceState({}, '', '/');
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -120,7 +126,9 @@ describe('D4 stale-source red badge', () => {
       // must be red: 49h at the 01:00 CST boundary (currently renders 🟡 — nothing keys off last_fetched_at)
       expect(hasStaleMark(cardFor('Stale Source'))).toBe(true);
       // must be red: null last_fetched_at counts as even older
-      expect(hasStaleMark(cardFor('Never Fetched'))).toBe(true);
+      expect(hasStaleMark(cardFor('Never Succeeded'))).toBe(true);
+      expect(cardFor('Awaiting Feed').textContent).toContain('Awaiting first fetch');
+      expect(hasStaleMark(cardFor('Awaiting Feed'))).toBe(false);
       // must stay fresh: 47h at the 01:00 CST boundary
       expect(hasStaleMark(cardFor('Within Window'))).toBe(false);
       // must stay fresh: exactly 48h is not "older than 48h"

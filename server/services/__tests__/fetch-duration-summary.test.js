@@ -41,6 +41,7 @@
  */
 process.env.TZ = 'Asia/Shanghai';
 
+const { collectionControlFor } = require('./helpers/collection-fixture.cjs');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -85,6 +86,7 @@ function loadMigrator(db) {
  * normalize 继承真实 BaseConnector（被测代码），只有 fetch 是假的。
  */
 function harness(db, options = {}) {
+  const control = collectionControlFor(db);
   const cache = new Map();
   const logs = [];
   const batches = options.batches || {}; // slug -> 原始条目数组（或 Error 使 fetch 抛错）
@@ -132,6 +134,8 @@ function harness(db, options = {}) {
       performance: vPerformance,
       process: { env: {}, hrtime: vHrtime },
       require(name) {
+        if (name === '../services/collection-control') return control;
+        if (name === '../services/specialist-sources') return require('../specialist-sources');
         if (name === '../db/connection') return { getDB: () => db };
         if (name === '../services/utils') return utils;
         if (name === '../services/date-contract') return require('../date-contract');
