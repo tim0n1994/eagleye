@@ -11,7 +11,7 @@ import {
   renderPapers,
   renderPhysicalAI, renderEducation, renderIntelligence, renderIndustryMetrics,
   renderSettings, renderTopics, renderTopicDetailPage,
-  renderTags, renderTagDetail, renderSaved, renderStories, renderEntityTrajectory, renderWatchlist, renderLens, renderForYou, markItemSeen,
+  renderTags, renderTagDetail, renderSaved, renderStories, renderEntityTrajectory, renderWatchlist, renderLens, renderForYou,
   renderYearArchive, renderYearDetail, renderCompare, renderSearch, renderHelp, renderCompareEntities, renderDiscover,
   renderLogin, renderRegister,
 } from './pages.js';

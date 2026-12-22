@@ -358,10 +358,11 @@ function renderSignalDetailPane(container, signal, typesData) {
       ${entities.length > 0 ? `
         <div class="signal-entities"><h4>${paneZh ? '实体' : 'Entities'}</h4>
           ${entities.map(e => {
-            const surge = e.zscore != null && e.zscore > 1.5;
-            const mom = e.zscore != null ? ` <small class="${surge ? 'entity-surge' : 'entity-mom'}" title="${t('signals.velocity_zscore')}：${e.zscore}">↑${e.zscore.toFixed(1)}</small>` : '';
-            const accelChip = e.acceleration != null && e.acceleration > 0 ? ` <small class="entity-accel" title="${paneZh ? `加速度：${e.acceleration.toFixed(1)}` : `acceleration: ${e.acceleration.toFixed(1)}`}">${e.acceleration.toFixed(1)}</small>` : '';
-            const burstChip = e.burst_score != null && e.burst_score > 0 ? ` <small class="entity-burst" title="${paneZh ? `爆发分：${e.burst_score.toFixed(1)}` : `burst score: ${e.burst_score.toFixed(1)}`}">${e.burst_score.toFixed(1)}</small>` : '';
+            const zscore = scoreValue(e.zscore);
+            const surge = zscore > 1.5;
+            const mom = zscore !== null ? ` <small class="${surge ? 'entity-surge' : 'entity-mom'}" title="${t('signals.velocity_zscore')}：${zscore}">↑${zscore.toFixed(1)}</small>` : '';
+            const accelChip = e.acceleration > 0 ? ` <small class="entity-accel" title="${paneZh ? `加速度：${e.acceleration.toFixed(1)}` : `acceleration: ${e.acceleration.toFixed(1)}`}">${e.acceleration.toFixed(1)}</small>` : '';
+            const burstChip = e.burst_score > 0 ? ` <small class="entity-burst" title="${paneZh ? `爆发分：${e.burst_score.toFixed(1)}` : `burst score: ${e.burst_score.toFixed(1)}`}">${e.burst_score.toFixed(1)}</small>` : '';
             const link = e.slug ? `<a href="/trajectory/${escapeAttr(e.slug)}" class="entity-chip-link">${escapeHtml(e.name)}</a>` : escapeHtml(e.name);
             return `<span class="entity-chip">${link} <small>${escapeHtml(e.type)}</small>${mom}${accelChip}${burstChip}</span>`;
           }).join(' ')}

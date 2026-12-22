@@ -1,5 +1,5 @@
 // @vitest-environment node
-/* global beforeAll, describe, it, expect, beforeEach, afterEach, vi */
+/* global beforeAll, describe, it, expect, beforeEach, afterEach */
 
 /**
  * Round 2 ② HN 改 Algolia 后端 — 契约测试（RED 先行）。
@@ -138,8 +138,7 @@ function buildHarness(db, env, respond) {
       options.signal.throwIfAborted();
     }
     calls.push(String(url));
-    const body = respond(String(url));
-    return body == null ? '{}' : body;
+    return respond(String(url)) ?? '{}';
   };
   const serverRoot = path.resolve(__dirname, '../..');
   const cache = new Map();

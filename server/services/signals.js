@@ -6,7 +6,6 @@
  */
 
 const { getDB } = require('../db/connection');
-const { getProvider, getLLMConfig } = require('./llm-provider');
 const { normalizeDigestDate, todayDigestDate } = require('./date-contract');
 
 // Whether a usable LLM provider is configured (env or runtime override). Avoids

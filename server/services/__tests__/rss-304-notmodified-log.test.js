@@ -34,7 +34,7 @@ const path = require('path');
 const vm = require('vm');
 const Database = require('better-sqlite3');
 const utils = require('../utils');
-const { describe, it, expect, beforeEach, afterEach } = globalThis;
+const { describe, it, expect, afterEach } = globalThis;
 
 const DIGEST = '20261020';
 const SLUG = 'techmeme';

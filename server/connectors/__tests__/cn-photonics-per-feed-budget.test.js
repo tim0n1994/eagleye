@@ -226,9 +226,6 @@ function loadConnector(clock) {
   return new CNPhotonicsConnector();
 }
 
-const itemFeedUrl = (item) => {
-  try { return JSON.parse(item.source_payload || '{}').feed_url; } catch { return null; }
-};
 const isPlaceholder = (item) => {
   try { return JSON.parse(item.source_payload || '{}').is_placeholder === true; } catch { return false; }
 };

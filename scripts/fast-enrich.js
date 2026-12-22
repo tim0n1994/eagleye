@@ -6,7 +6,7 @@
 
 require('dotenv').config();
 const { getDB } = require('../server/db/connection');
-const { generateItemSummary, enrichItems } = require('../server/services/llm');
+const { enrichItems } = require('../server/services/llm');
 
 const BATCH = 20;
 const MAX_ITEMS = 500;
@@ -19,14 +19,13 @@ async function run() {
   console.log(`Starting enrichment: ${total} items remaining, max ${MAX_ITEMS} this run`);
 
   let enrichedTotal = 0;
-  const { enrichItems: doEnrich } = require('../server/services/llm');
 
   for (let i = 0; i < MAX_ITEMS / BATCH; i++) {
     const remaining = db.prepare('SELECT COUNT(*) as c FROM information_items WHERE id NOT IN (SELECT item_id FROM ai_summaries)').get().c;
     if (remaining === 0) break;
 
     try {
-      const result = await doEnrich(BATCH);
+      const result = await enrichItems(BATCH);
       enrichedTotal += result.enriched;
       console.log(`Batch ${i + 1}: enriched ${result.enriched}/${result.total}, remaining: ${remaining - result.enriched}`);
     } catch (err) {

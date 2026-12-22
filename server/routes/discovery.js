@@ -34,7 +34,7 @@ function register(routes) {
   // GET  /api/watchlist        → { subs }
   // GET  /api/watchlist/feed   → aggregated items matching any subscription
   // POST /api/watchlist        body {kind, value, label, add?} → toggle
-  routes['/api/watchlist'] = (req, res, parsed) => {
+  routes['/api/watchlist'] = (req, res, _parsed) => {
     const wl = require('../services/watchlist');
     if (req.method === 'GET') {
       return sendJSON(res, 200, { status: 'ok', ...wl.getAll(req.user.id) });
@@ -162,7 +162,7 @@ function register(routes) {
       `).all(`"${safeQ}"`, limit);
 
       sendJSON(res, 200, { status: 'ok', items, total: items.length, q, engine: 'fts5' });
-    } catch (err) {
+    } catch {
       // FTS5 table may not exist (pre-migration) — fall back to LIKE.
       const like = `%${q.replace(/[%_]/g, c => '\\' + c)}%`;
       const items = db.prepare(`

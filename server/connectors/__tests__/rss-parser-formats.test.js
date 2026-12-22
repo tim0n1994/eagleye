@@ -1,5 +1,4 @@
 // @vitest-environment node
-/* global describe, it, expect, beforeEach, afterEach, vi */
 
 /**
  * Round 2 · ④ RSS 解析换 fast-xml-parser — 解析契约测试（RED 先行）

@@ -22,7 +22,7 @@ async function syncAllSources(opts = {}) {
   opts.signal?.throwIfAborted();
   const { jobId, enrichBatchSize = DEFAULT_SYNC_ENRICH_BATCH, skipEnrich = false } = opts;
   const requestedDate = normalizeDigestDate(opts.date);
-  if (opts.date != null && opts.date !== '' && !requestedDate) {
+  if (opts.date !== null && opts.date !== undefined && opts.date !== '' && !requestedDate) {
     throw new Error(`Invalid sync date: expected YYYY-MM-DD or YYYYMMDD, got ${opts.date}`);
   }
   const checkpoint = Array.isArray(opts.fetchCheckpoint) ? opts.fetchCheckpoint : [];

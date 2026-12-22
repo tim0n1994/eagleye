@@ -1,5 +1,5 @@
 // @vitest-environment node
-/* global describe, it, expect, beforeEach, afterEach, vi */
+/* global describe, it, expect, beforeEach, afterEach */
 
 /**
  * D2 日期契约（时间窗判新）— 共享 helper 契约测试（RED 先行）。

@@ -53,12 +53,14 @@ export function isStaleSource(src, nowMs = Date.now()) {
 // under a second stays in ms; a second and up renders seconds with one
 // decimal (4200 → "4.2s", 19000 → "19.0s").
 export function formatFetchDuration(ms) {
-  const n = Number(ms);
+  const n = Number(ms ?? NaN);
   if (!Number.isFinite(n) || n < 0) return '';
   return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1)}s`;
 }
 
 // ─── Sources ──────────────────────────────────────────────
+
+const hasMetric = value => value !== null && value !== undefined;
 
 export async function renderSources(_params) {
   const container = $('#pageContent');
@@ -75,9 +77,11 @@ export async function renderSources(_params) {
       { key: 'specialist', title: zh ? '专题来源 · 具身、AI 教育与脑科学' : 'Specialist sources · Robotics, AI education and neuroscience', description: zh ? '论文、官方项目版本与开发者实践分别保留来源。社区帖子和版本更新不等于已验证的研究结论或应用落地。' : 'Papers, official releases and developer practice retain their provenance. Community posts and releases are not verified research or deployments.' },
     ];
     const x = data.x_network;
-    if (x?.mode === 'roster') groups.find(group => group.key === 'x').description = zh
-      ? '使用已保存名单分批采集，记录每轮进度；不可访问账号冷却后复查。'
-      : 'Collecting the saved account list in batches; unavailable accounts are checked again after a cooldown.';
+    if (x?.mode === 'roster') {
+      groups.find(group => group.key === 'x').description = zh
+        ? '使用已保存名单分批采集，记录每轮进度；不可访问账号冷却后复查。'
+        : 'Collecting the saved account list in batches; unavailable accounts are checked again after a cooldown.';
+    }
     const rosterSummary = x?.roster ? `<p class="source-network-summary">${escapeHtml(zh
       ? `已完成 ${x.roster.completed_cycles} 轮 · 下次从 @${x.roster.next_user || '—'} 开始 · 暂不可访问 ${x.roster.unavailable.length} 人`
       : `${x.roster.completed_cycles} passes completed · Next: @${x.roster.next_user || '—'} · ${x.roster.unavailable.length} unavailable accounts`)}${x.roster.unavailable.length ? `<br>${escapeHtml(x.roster.unavailable.map(row => '@' + row.username).join(', '))}` : ''}</p>` : '';
@@ -115,10 +119,9 @@ export async function renderSources(_params) {
             // (043) is stamped on every round — success, empty, and failure alike —
             // and holds the most recent round only. NULL / missing (rows predating
             // the migration, or old API payloads) = never measured → no stat.
-            const durationRaw = src.last_fetch_duration_ms;
-            const durationMs = durationRaw == null ? null : Number(durationRaw);
-            const durationBadge = durationMs != null && Number.isFinite(durationMs) && durationMs >= 0
-              ? `<span class="source-stat" title="${zh ? '最近一轮抓取耗时（含失败轮）' : 'Latest fetch round duration (failures included)'}">${formatFetchDuration(durationMs)}</span>`
+            const duration = formatFetchDuration(src.last_fetch_duration_ms);
+            const durationBadge = duration
+              ? `<span class="source-stat" title="${zh ? '最近一轮抓取耗时（含失败轮）' : 'Latest fetch round duration (failures included)'}">${duration}</span>`
               : '';
             // D4: enabled but no successful fetch in over 48h → red stale badge.
             const stale = Boolean(src.last_attempt_at) && isStaleSource(src);
@@ -127,7 +130,7 @@ export async function renderSources(_params) {
               : '';
             // Source quality badge from source_profiles (noise_rate)
             let qualityBadge = '';
-            if (src.noise_rate != null) {
+            if (hasMetric(src.noise_rate)) {
               const pct = Math.round(src.noise_rate * 100);
               const dot = pct < 10
                 ? '<span aria-hidden="true" style="color:var(--color-success)">●</span>'
@@ -224,7 +227,7 @@ export async function renderSourceDetail(params) {
           ${desc}
           <span class="source-detail-actions">${homepageLink}${feedLink}</span>
         </div>
-        ${src.source_type ? `<div class="source-trust-bar">${trustBadge(src.source_type, src.noise_rate)}${src.early_signal_rate != null ? ` <span class="source-stat">${getLanguage() === 'zh' ? '早期信号' : 'early signal'}: ${(src.early_signal_rate * 100).toFixed(0)}%</span>` : ''}${src.originality_rate != null ? ` <span class="source-stat">${getLanguage() === 'zh' ? '原创性' : 'originality'}: ${(src.originality_rate * 100).toFixed(0)}%</span>` : ''}${src.last_30d_alpha_hits != null ? ` <span class="source-stat">${getLanguage() === 'zh' ? '30 天 α 命中' : '30d α-hits'}: ${src.last_30d_alpha_hits}</span>` : ''}</div>` : ''}
+        ${src.source_type ? `<div class="source-trust-bar">${trustBadge(src.source_type, src.noise_rate)}${hasMetric(src.early_signal_rate) ? ` <span class="source-stat">${getLanguage() === 'zh' ? '早期信号' : 'early signal'}: ${(src.early_signal_rate * 100).toFixed(0)}%</span>` : ''}${hasMetric(src.originality_rate) ? ` <span class="source-stat">${getLanguage() === 'zh' ? '原创性' : 'originality'}: ${(src.originality_rate * 100).toFixed(0)}%</span>` : ''}${hasMetric(src.last_30d_alpha_hits) ? ` <span class="source-stat">${getLanguage() === 'zh' ? '30 天 α 命中' : '30d α-hits'}: ${src.last_30d_alpha_hits}</span>` : ''}</div>` : ''}
         ${distHtml}
         <div class="source-items-grid" id="sourceItemsGrid">
           ${items.map(item => renderItemMiniCard(item)).join('')}

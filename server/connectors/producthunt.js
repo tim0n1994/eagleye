@@ -158,7 +158,7 @@ class ProductHuntConnector extends BaseConnector {
     });
   }
 
-  async _fetchViaScraping(date) {
+  async _fetchViaScraping(_date) {
     // Deprecated: Cloudflare now blocks all non-JS clients on the homepage.
     // Kept as a no-op stub for API parity; prefer _fetchViaFeed.
     return [];

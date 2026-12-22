@@ -1,5 +1,4 @@
 // @vitest-environment node
-/* global describe, it, expect, beforeAll, afterAll, beforeEach, afterEach */
 
 /**
  * Round 2 · ③ RSS 条件请求（ETag / Last-Modified + 304）— 契约测试（RED 先行）

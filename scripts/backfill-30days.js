@@ -8,15 +8,12 @@
  * - Others: Run live sync (RSS/API current data)
  */
 
-const path = require('path');
 const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
 
-const DB_PATH = path.join(__dirname, '..', 'eagleye.db');
 const { getDB } = require('../server/db/connection');
 
-const HN_SOURCE_ID = 'hn-source-id'; // Will be resolved from DB
 const DAYS = 30;
 const HN_HITS_PER_PAGE = 50;
 const HN_MIN_POINTS = 20;
@@ -112,7 +109,6 @@ async function backfillGitHub(db, sourceId, numDays) {
   let totalSaved = 0;
   
   for (let d = 0; d < numDays; d += 7) {
-    const endDate = new Date(Date.now() - d * 86400000);
     const startDate = new Date(Date.now() - (d + 7) * 86400000);
     const startStr = startDate.toISOString().split('T')[0];
 
