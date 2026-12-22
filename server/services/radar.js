@@ -169,8 +169,10 @@ function createReader(READ_TIMEOUT_MS) {
         continue;
       }
       // The worker may have answered a reader that gave up while this one waited.
+      // A restored snapshot is never such an answer: its refresh must reach
+      // the worker even while the snapshot itself is inside the fresh window.
       const entry = responses.get(task.key);
-      if (entry && Date.now() - entry.at < maxAge(task.query)) {
+      if (entry && !entry.boot && Date.now() - entry.at < maxAge(task.query)) {
         drop(id);
         task.resolve(entry.data);
         continue;
