@@ -412,7 +412,9 @@ async function resolvePublicHost(host) {
     throw httpError(502, '无法通过公共DNS安全解析该域名，已停止下载。');
   }
 }
-function downloadOnce(url, pinned, maxBytes, deadline, accept) {
+let pinnedHttpsProxyAgent;
+
+function downloadOnce(url, pinned, maxBytes, deadline, accept, viaProxy) {
   const transport = url.protocol === 'https:' ? https : http;
   const timeoutError = httpError(504, '远程图片下载超时，请稍后重试。');
   return new Promise((resolve, reject) => {
@@ -431,7 +433,9 @@ function downloadOnce(url, pinned, maxBytes, deadline, accept) {
       method: 'GET',
       path: [url.pathname, url.search].join(''),
       servername: url.protocol === 'https:' ? url.hostname : undefined,
-      agent: false,
+      // CONNECT targets the pinned IP. TLS and the HTTP Host header use the original name.
+      agent: viaProxy && url.protocol === 'https:'
+        ? (pinnedHttpsProxyAgent ??= new https.Agent({ proxyEnv:process.env })) : false,
       timeout: remaining,
       headers: {
         Accept: accept,
@@ -496,7 +500,7 @@ async function fetchPublic(value, options = {}) {
     if (opts.allowUrl && !opts.allowUrl(current)) throw httpError(400, '目标不在允许的来源范围内。');
     if (Date.now() >= deadline) throw httpError(504, '远程图片下载超时，请稍后重试。');
     const pinned = await resolvePublicHost(current.hostname);
-    const result = await downloadOnce(current, pinned, maxBytes, deadline, accept);
+    const result = await downloadOnce(current, pinned, maxBytes, deadline, accept, opts.pinnedProxy === true);
     if (result.status >= 300 && result.status <= 399 && [301, 302, 303, 307, 308].includes(result.status)) {
       if (!result.location) throw httpError(502, '远程图片返回了无效跳转。');
       if (redirects === MAX_REDIRECTS) throw httpError(502, '远程图片跳转次数过多。');

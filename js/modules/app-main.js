@@ -1,6 +1,7 @@
 import { API } from './api.js';
+import { initAppearance, applyRouteAppearance } from './appearance.js';
 import { UI } from './ui.js';
-import { $, escapeHtml, escapeAttr } from './utils.js';
+import { $, escapeHtml, escapeAttr, loginDestination } from './utils.js';
 import { router } from './router.js';
 import { KnowledgeGraph } from './graph-viz.js';
 import { t, getLanguage, toggleLanguage, onLanguageChange, applyI18n } from './i18n.js';
@@ -41,8 +42,8 @@ function renderNav() {
   const currentPath = ({ '/kg3d': '/topics', '/intelligence': '/trends', '/industry-metrics': '/system-status' })[window.location.pathname] || window.location.pathname;
   const isActive = (link) => currentPath === link.path || (link.path !== '/' && currentPath.startsWith(link.path));
 
-  const allowed = (/** @type {any} */ (window)).__currentUser?.()?.private_radar_access === true;
-  const links = allowed ? [...NAV_LINKS, { path: '/private-radar', label: 'Private Radar' }] : NAV_LINKS;
+  const allowed = (/** @type {any} */ (window)).__currentUser?.()?.bloomtaxon_access === true;
+  const links = allowed ? [...NAV_LINKS, { path: '/bloomtaxon', label: 'BloomTaxon' }] : NAV_LINKS;
   nav.innerHTML = links.map(link => `
     <a href="${link.path}" class="nav-link ${isActive(link) ? 'active' : ''}" ${isActive(link) ? 'aria-current="page"' : ''}>
 
@@ -148,6 +149,7 @@ function updateLangButton() {
 }
 
 export async function initApp() {
+  const isAppearancePreview = initAppearance();
   UI.cacheDom();
   document.documentElement.setAttribute('lang', getLanguage() === 'zh' ? 'zh-CN' : 'en');
   document.documentElement.setAttribute('data-lang', getLanguage());
@@ -274,9 +276,9 @@ export async function initApp() {
   router.register('/industry-metrics', renderIndustryMetrics);
   router.register('/settings', renderSettings);
   router.register('/saved', renderSaved);
-  router.register('/private-radar', async () => {
-    const page = await import('./pages/private-radar.js');
-    if (window.location.pathname === '/private-radar') page.renderPrivateRadar();
+  router.register('/bloomtaxon', async () => {
+    const page = await import('./pages/bloomtaxon.js');
+    if (window.location.pathname === '/bloomtaxon') page.renderBloomTaxon();
   });
   router.register('/publishing', async (params) => {
     const query = window.location.search;
@@ -339,30 +341,37 @@ export async function initApp() {
     }
   }
 
-  router.beforeEach(async () => {
+  function loginUrl(path) {
+    if (path === '/settings' && location.hash === '#appearanceSettings') return '/login?next=appearance';
+    if (path === '/publishing/arxiv') return '/login?next=arxiv';
+    if (path === '/publishing') return '/login?next=publishing';
+    return '/login';
+  }
+
+  router.beforeEach(async (path) => {
     // Auth guard: redirect to login if not authenticated (unless on auth page)
-    const path = window.location.pathname;
+    applyRouteAppearance(path);
     if (!_currentUser) {
       await refreshAuthState();
     }
     if (!_currentUser && !AUTH_ROUTES.has(path)) {
-      window.location.href = path === '/publishing/arxiv' ? '/login?next=arxiv' : path === '/publishing' ? '/login?next=publishing' : '/login';
+      window.location.href = loginUrl(path);
       return false;
     }
     if (_currentUser && !AUTH_ROUTES.has(path) && path!=='/billing') {
       await refreshAuthState();
-      if (path === '/private-radar' && !_currentUser?.private_radar_access) {
+      if (path === '/bloomtaxon' && !_currentUser?.bloomtaxon_access) {
         window.location.replace('/');
         return false;
       }
       const publishingWorkbench = ['/publishing', '/publishing/arxiv'].includes(path) && _currentUser?.email_verified;
-      if (!_currentUser?.billing?.access && !publishingWorkbench && path !== '/private-radar') { window.location.href='/billing'; return false; }
+      if (!_currentUser?.billing?.access && !publishingWorkbench && path !== '/bloomtaxon') { window.location.href='/billing'; return false; }
       if (_currentUser?.billing?.plan!=='analyst' && /^\/(topics|trends|trajectory|graph|watchlist|discover|signals)(\/|$)/.test(path)) { window.location.href='/billing?upgrade=analyst'; return false; }
     }
     // If logged in and on auth page, redirect to home
     if (_currentUser && ['/login','/register'].includes(path)) {
       const next = path === '/login' && new URLSearchParams(location.search).get('next');
-      window.location.href = next === 'arxiv' ? '/publishing/arxiv' : next === 'publishing' ? '/publishing' : '/';
+      window.location.href = loginDestination(next);
       return false;
     }
 
@@ -453,7 +462,7 @@ export async function initApp() {
   }
 
   router.afterEach((path) => {
-    refreshPublishingEditor();
+    if (!isAppearancePreview) refreshPublishingEditor();
     const label = resolveRouteTitle(path);
     document.title = `${label} — Eagleye`;
     // aria-live region: announce the new page so screen-reader users hear the
@@ -479,13 +488,18 @@ export async function initApp() {
 
   // Check auth before first render
   await refreshAuthState();
+  if (isAppearancePreview && _currentUser?.role !== 'admin') {
+    window.frameElement?.dispatchEvent(new Event('eagleye:preview-denied'));
+    return;
+  }
   if (!_currentUser && !AUTH_ROUTES.has(window.location.pathname)) {
-    window.location.href = '/login';
+    window.location.href = loginUrl(window.location.pathname);
     return;
   }
 
-  initPublishingEditor(_currentUser);
+  if (!isAppearancePreview) initPublishingEditor(_currentUser);
   router.init();
+  if (isAppearancePreview) return;
 
   wireLegacyInteractions();
 

@@ -109,7 +109,10 @@ describe('KG drain job type (EAGLEYE_R3_DRAINER)', () => {
     const pragma = vi.spyOn(Database.prototype, 'pragma');
     const id = await jobs.runJob('kg-drain', {});
     await terminal(id);
-    expect(pragma).toHaveBeenCalledWith('wal_checkpoint(TRUNCATE)');
+    // The outcome is published through the async publishOutcome retry loop;
+    // the checkpoint in runClaimedJob's finally lands a few ticks after the
+    // terminal status becomes visible.
+    await vi.waitFor(() => expect(pragma).toHaveBeenCalledWith('wal_checkpoint(TRUNCATE)'));
   });
 
   it('a skipped drain (switch off) still completes the job instead of failing it', async () => {

@@ -135,6 +135,12 @@ function containsChinese(text) {
   return /[\u3400-\u9fff]/.test(String(text || ''));
 }
 
+// Titles can be product names. The two Chinese descriptions must be Chinese
+// prose, even when a model copies its English summary into the *_zh field.
+function validChineseFeedCard(data) {
+  return validCard(data) && containsChinese(data.one_liner_zh) && containsChinese(data.short_summary_zh);
+}
+
 function safeJSONParse(value, fallback) {
   if (!value) return fallback;
   if (typeof value !== 'string') return value;
@@ -256,7 +262,8 @@ async function generateChineseFeedCard(row, opts = {}) {
     try {
       const { data, metadata } = await callWithMetadata(provider, buildPrompt(row), {
         task: 'translate', signal: context.signal, temperature: 0.1, maxTokens: 4000,
-        json: true, jsonObject: true, validate: validCard,
+        deprioritizeEndpoint: opts.deprioritizeEndpoint,
+        json: true, jsonObject: true, validate: validChineseFeedCard,
       });
       context.check();
       return { ...normalizeFeedCard(data, row), llm_metadata: metadata };
@@ -283,11 +290,11 @@ async function generateChineseFeedCardsBatch(rows, opts = {}, onBatchFailure = n
       const { data, metadata } = await callWithMetadata(provider, buildBatchPrompt(rows), {
         task: 'translate', signal: context.signal, temperature: 0.1, maxTokens: Math.min(16384, 600 + rows.length * 3000),
         json: true, jsonObject: true,
-        validate: output => validateBatch(output?.items ?? output, allowedIds, validCard),
+        validate: output => validateBatch(output?.items ?? output, allowedIds, validChineseFeedCard),
       });
       context.check();
       const rowMap = new Map(rows.map(row => [row.id, row]));
-      return (data.items ?? (Array.isArray(data) ? data : [])).filter(validCard).map(entry => ({
+      return (data.items ?? (Array.isArray(data) ? data : [])).filter(validChineseFeedCard).map(entry => ({
         id: entry.id, card: { ...normalizeFeedCard(entry, rowMap.get(entry.id)), llm_metadata: metadata },
       }));
     } catch (err) {
@@ -339,7 +346,7 @@ function writeFeedCard(row, card, opts = {}) {
   context.check();
   const db = getDB();
   const metadata = card.llm_metadata;
-  if (!metadata || !validCard(card)) throw new Error('Invalid generated translation');
+  if (!metadata || !validChineseFeedCard(card)) throw new Error('Invalid generated translation');
   const translated = !!(card.title_zh || card.one_liner_zh || card.short_summary_zh);
 
   const updateTitle = db.prepare(`
@@ -522,31 +529,35 @@ async function translateItems(opts = {}) {
     ? `1=1`
     : require('./translation-queue').pendingTranslationWhere({ retryBlocked });
 
-  const total = db.prepare(`
-    SELECT COUNT(DISTINCT i.id) as c
+  const eligible = `
     FROM information_items i
     JOIN sources src ON src.id = i.source_id
     LEFT JOIN ai_summaries s ON s.item_id = i.id
     WHERE ${whereClause}
-    ${sourceFilter}
-  `).get(...(sourceSlug ? [sourceSlug] : [])).c;
+    ${sourceFilter}`;
+  const total = db.prepare(`SELECT COUNT(DISTINCT i.id) as c ${eligible}`)
+    .get(...(sourceSlug ? [sourceSlug] : [])).c;
   const limit = Math.min(batchSize, maxItems, total);
 
   if (total === 0) {
     return { translated: 0, failed: 0, total: 0, remaining: 0, prompt_version: PROMPT_VERSION };
   }
 
+  // Check eligibility on the covering indexes before loading article text
+  // and the model payload. Keep the exact matching summary, including NULL.
   const items = db.prepare(`
+    WITH pending AS MATERIALIZED (
+      SELECT i.rowid AS item_row, s.rowid AS summary_row ${eligible}
+    )
     SELECT DISTINCT i.id, i.title, i.title_zh, i.canonical_url, i.original_summary, i.content_text,
            i.published_at, i.score, i.source_payload, src.slug AS source_slug, src.label AS source_label,
            s.id AS summary_id, s.ai_title, s.ai_title_zh, s.one_liner, s.one_liner_zh,
            s.short_summary, s.short_summary_zh, s.key_points, s.key_points_zh,
            s.why_it_matters, s.why_it_matters_zh
-    FROM information_items i
+    FROM pending p
+    CROSS JOIN information_items i ON i.rowid = p.item_row
     JOIN sources src ON src.id = i.source_id
-    LEFT JOIN ai_summaries s ON s.item_id = i.id
-    WHERE ${whereClause}
-    ${sourceFilter}
+    LEFT JOIN ai_summaries s ON s.rowid = p.summary_row
     ORDER BY CASE src.slug
       WHEN 'x-following' THEN 0
       WHEN 'hacker-news' THEN 1
@@ -628,7 +639,11 @@ async function translateItems(opts = {}) {
           continue;
         }
         try {
-          results.push(await translateRow(row, context));
+          // Split invalid batches as before, preferring another available model
+          // for the individual cards without increasing the request budget.
+          results.push(await translateRow(row, {
+            ...context, deprioritizeEndpoint: batchFailure?.error?.outputEndpoint,
+          }));
         } catch (err) {
           if (context.isCancelled()) break;
           if (err.message === 'content_filtered') {

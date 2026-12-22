@@ -18,9 +18,9 @@
  *   POST /api/topics/:slug/research       (old topic trigger)
  *
  * How this is tested: the REAL route table is built through
- * server/routes/api.js registerRoutes(), and the REAL dispatch table (the
- * paramRoutes list inside server.js handleRequest) is parsed from the
- * server.js source, so these tests exercise the same exact-match-then-ordered-
+ * server/routes/api.js registerRoutes(), and the REAL router
+ * (server/http/router.js createRouter) resolves parameterized paths from the
+ * same registrations, so these tests exercise the exact-match-then-
  * param-match resolution production uses — including the ordering constraint
  * that e.g. /api/items/:id/research must be matched before the /api/items/:id
  * catch-all. Handlers are invoked directly, which is what handleRequest does
@@ -37,14 +37,10 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 
 const require = createRequire(import.meta.url);
 const nodeUrl = require('node:url');
-
-const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(TEST_DIR, '..', '..', '..');
 
 // Route modules must be required with a throwaway DB so nothing in the real
 // worktree is touched; the 410 stubs themselves never query anything.
@@ -56,37 +52,10 @@ const { registerRoutes } = require('../../routes/api');
 const routeMap = {};
 registerRoutes(routeMap);
 
-// Parse the paramRoutes dispatch list out of server.js. Entries look like:
-//   { pattern: /^\/api\/items\/([^/]+)\/research$/, handlerName: '/api/items/:id/research' },
-// The regex bodies contain escaped slashes and raw '/' inside character
-// classes, so capture the literal text between the outer slashes and rebuild
-// it with new RegExp() rather than pattern-matching the body structure.
-const serverSource = fs.readFileSync(path.join(REPO_ROOT, 'server.js'), 'utf8');
-const paramRoutes = [];
-{
-  const entry = /\{\s*pattern:\s*(\/.+?\/)\s*,\s*handlerName:\s*'([^']+)'\s*\}/g;
-  let match;
-  while ((match = entry.exec(serverSource)) !== null) {
-    const parts = match[1].match(/^\/(.*)\/([a-z]*)$/s);
-    paramRoutes.push({ pattern: new RegExp(parts[1], parts[2]), handlerName: match[2] });
-  }
-}
-
-// Mirror of server.js handleRequest resolution: exact key first, then the
-// ordered paramRoutes list; first pattern whose handler is registered wins.
-function resolveRoute(pathname) {
-  if (routeMap[pathname]) return { key: pathname, handler: routeMap[pathname], params: undefined };
-  for (const { pattern, handlerName } of paramRoutes) {
-    const match = pathname.match(pattern);
-    if (match && routeMap[handlerName]) {
-      const decoded = decodeURIComponent(match[1]);
-      // Same params shape server.js hands to param handlers.
-      const params = { slug: decoded, id: decoded, year: decoded, source: decoded, key: decoded };
-      return { key: handlerName, handler: routeMap[handlerName], params };
-    }
-  }
-  return null;
-}
+// The production router resolves exact keys first, then the compiled
+// parameterized routes, deepest path first.
+const { createRouter } = require('../../http/router');
+const resolveRoute = createRouter(routeMap);
 
 async function call(method, requestUrl, body, expectedKey) {
   const parsed = nodeUrl.parse(requestUrl, true);
@@ -127,13 +96,11 @@ afterAll(() => {
 });
 
 describe('dispatch table sanity', () => {
-  it('parsed the real paramRoutes list out of server.js', () => {
-    // If server.js is ever reformatted so this parser silently matches
-    // nothing, these bounds fail instead of the sunset tests vacuously
-    // passing on an empty dispatch table.
-    expect(paramRoutes.length).toBeGreaterThanOrEqual(20);
-    expect(paramRoutes.some(entry => entry.handlerName === '/api/items/:id')).toBe(true);
-    expect(paramRoutes.some(entry => entry.handlerName === '/api/topics/:slug')).toBe(true);
+  it('resolves parameterized paths through the production router', () => {
+    // If the registrations ever lose their parameterized keys, these bounds
+    // fail instead of the sunset tests vacuously passing on a stale table.
+    expect(resolveRoute('/api/items/item-1')).toMatchObject({ key: '/api/items/:id' });
+    expect(resolveRoute('/api/topics/topic-1')).toMatchObject({ key: '/api/topics/:slug' });
   });
 });
 

@@ -362,7 +362,7 @@ function getPublishingProvider() {
 }
 
 function getResearchProvider() {
-  const model = (process.env.EAGLEYE_PRIVATE_RADAR_TEXT_MODEL || process.env.ENRICH_LLM_MODEL)?.trim();
+  const model = (process.env.EAGLEYE_BLOOMTAXON_TEXT_MODEL || process.env.ENRICH_LLM_MODEL)?.trim();
   return (model && getGatewayTextProvider(model)) || getProvider('general');
 }
 

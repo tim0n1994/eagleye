@@ -24,6 +24,8 @@ SLO（CTO Round-3 验收口径 + R3.1 裁决 B/Q5 判定域扩容）与判定:
     资源  LOAD1            1 分钟负载 <= 3.0（drainer 运行时约束的快照；读不到 → NA 不判）
 
 伴随指标（R3.1 裁决 Q4；每轮必出、只输出不判定、缺源 → NA，绝不因此 exit 2）:
+    KG_PENDING= / KG_WORKLOAD= 活动来源中非重复条目缺少当前图谱产物的数量及各阶段汇总。
+                   使用 KG_EMBED_BACKEND 选择向量后端，默认 hash。缺少查询或数据表时输出 NA。
     LOAD1=         默认 os.getloadavg()；设 EAGLEYE_SLO_LOADAVG=<path> 则改读该文件
                    首个字段（/proc/loadavg 格式，裁决 A「可注入路径 mock」口径）。
     GEAR=          drainer 当前档位 = 最近一条可解析、含非空 mode 的已完成 kg-drain
@@ -258,6 +260,7 @@ def main():
 
     con = open_ro(DB_PATH)
     try:
+        con.execute("BEGIN")
         q = con.execute
         total_items = q("SELECT COUNT(*) FROM information_items").fetchone()[0]
         backlog = q("SELECT COUNT(*) FROM information_items i WHERE i.duplicate_of IS NULL "
@@ -279,6 +282,11 @@ def main():
                  "LEFT JOIN item_vectors v ON %s WHERE i.duplicate_of IS NULL AND i.created_at >= ?"
                  % HASH_VEC_ON, (win_start_s,)).fetchall()
         gear = latest_drain_gear(con)       # 伴随指标: 永不抛、缺源 → None
+        try:
+            from kg_workload_report import workload_report
+            report = workload_report(con)
+        except ImportError:  # Older standalone installation.
+            report = "KG_PENDING=NA\nKG_WORKLOAD=NA"
     finally:
         con.close()
 
@@ -334,6 +342,7 @@ def main():
     print("EMBED_PENDING=%d" % embed_pending)
     print("EXTRACT_PENDING=%d" % extract_pending)
     print("TOPIC_PENDING=%d" % topic_pending)
+    print(report)
     print("P95_LATENCY_H=%s" % fmt_h(p95))
     print("P95_POPULATION=%d" % population)
     print("P95_CENSORED=%d" % censored)

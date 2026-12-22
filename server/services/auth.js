@@ -8,11 +8,12 @@
 
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
+const { isPublishingPreview } = require('../config');
 const { getDB } = require('../db/connection');
 
 const BCRYPT_ROUNDS = 10;
 const SESSION_MAX_AGE_DAYS = 7;
-const SESSION_COOKIE_NAME = process.env.EAGLEYE_PUBLISHING_PREVIEW === '1' ? 'eagleye_publishing_session' : 'session';
+const SESSION_COOKIE_NAME = isPublishingPreview() ? 'eagleye_publishing_session' : 'session';
 
 function getSessionToken(req) {
   const match = (req.headers?.cookie || '').match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([a-f0-9]+)`));

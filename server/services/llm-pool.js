@@ -97,7 +97,11 @@ function createPoolService(dependencies = {}) {
     record.signal?.removeEventListener('abort', record.onAbort);
     if (error) {
       if (!record.inFlight && error !== record.lastError) recordEvent(record, null, error.code === 'CANCELLED' ? 'cancelled' : 'failed', safeCode(error), now() - record.started);
-      record.reject(safeError(error));
+      const rejected = safeError(error);
+      if (record.task === 'translate' && classifyCode(rejected.code) === 'OUTPUT_INVALID') {
+        rejected.outputEndpoint = [...record.tried].at(-1);
+      }
+      record.reject(rejected);
     } else record.resolve(value);
     pump();
   }
@@ -148,7 +152,9 @@ function createPoolService(dependencies = {}) {
         const state = stateFor(endpoint.id);
         if (state.cooldown > now()) nextWake = Math.min(nextWake, state.cooldown);
         return state.active < endpoint.concurrency && state.cooldown <= now() && !(state.cooldown > 0 && state.active > 0);
-      }).sort((a, b) => (a.priority - b.priority) || (stateFor(a.id).selected - stateFor(b.id).selected));
+      }).sort((a, b) =>
+        Number(a.id === record.options.deprioritizeEndpoint) - Number(b.id === record.options.deprioritizeEndpoint)
+        || (a.priority - b.priority) || (stateFor(a.id).selected - stateFor(b.id).selected));
       if (!available.length) continue;
       queue.splice(queue.indexOf(record), 1);
       clearTimeout(record.queueTimer);

@@ -8,7 +8,7 @@
  * drainer, copying the 3b98144 enrich drainer operating model.
  *
  * R3.1 (CTO ruling A on Q1/Q2): catch-up is triggered by the backlog itself
- * — backlog_features > 500 while load1 < 2.5 (read from /proc/loadavg) —
+ * — any of features, embeddings or topics > 500 while load1 < 2.5 (read from /proc/loadavg) —
  * instead of the 00:30–05:30 clock window the 2h script used to flag; two
  * consecutive samples with load1 ≥ 3.0 downgrade the run to the slow lane
  * and record a { type: 'load-downgrade' } event — "consecutive" spans
@@ -28,15 +28,13 @@
  * (pinned by kg-worker-drain-args.test.js).
  */
 const fs = require('node:fs');
-const path = require('node:path');
-const { spawn, execFile } = require('node:child_process');
+const { execFile } = require('node:child_process');
 
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const DEFAULT_LOADAVG_PATH = '/proc/loadavg';
 
 /**
  * R3.1 trigger thresholds (ruling A). The comparisons are strict exactly as
- * ruled: catch-up needs either backlog count above 500 AND load1 < 2.5, so a
+ * ruled: catch-up needs any lane count above 500 AND load1 < 2.5, so a
  * backlog of 500 or a load1 of 2.5 stays steady; a sample with load1 ≥ 3.0 is HIGH
  * (3.0 itself is high, 2.99 is not) and the SECOND consecutive high sample
  * downgrades the run to slow.
@@ -103,7 +101,7 @@ function readLoad1(loadavgPath = DEFAULT_LOADAVG_PATH) {
 /**
  * Per-run caps from the stage-1 measurements. Catch-up is a backlog + load
  * criterion, not a clock (R3.1 ruling A): a run is 'catchup' when the room
- * is free, backlog_features > 500 and load1 < 2.5 (/proc/loadavg), so any of
+ * is free, any of features, embeddings or topics > 500 and load1 < 2.5 (/proc/loadavg), so any of
  * the 24 two-hour fires in 48h may be a catch-up run. The 00:30–05:30 clock
  * trigger this replaces allowed only ~3 of them a night, which is why the
  * per-run arithmetic below never held under it (erratum, fixed R3.1).
@@ -153,60 +151,39 @@ function defaultSalon9Count() {
 }
 
 /**
- * backlog_features: non-duplicate items from an active source that still miss
- * KG features, counted READ-ONLY on a
- * strictly readonly handle (the same discipline as scripts/kg-drain.js —
- * the drainer never writes the DB from here). Throws when the DB cannot be
- * opened; runKGDrain maps that to "unknown", which never triggers catch-up.
- *
- * R3.0 跨天重复治理: 口径 = 非 dup 行（BACKLOG_REAL caliber）— 排除
- * duplicate_of IS NOT NULL 的软标记重复行。与 fair_items 一样只统计
- * active 来源; inactive 行不会被 drain 选取。真实积压 > 500 依然触发。
+ * One read-only statement per sample. An injected lane must not open the
+ * production DB to fill in a missing sibling.
  */
-function defaultReadBacklogFeatures() {
-  const Database = require('better-sqlite3'); // lazy: keeps this module side-effect free
-  const { getDBPath } = require('../config');
-  const db = new Database(getDBPath(), { readonly: true });
-  try {
-    return db.prepare(`
-      SELECT COUNT(*) AS backlog
-      FROM information_items i JOIN sources s ON s.id = i.source_id
-      WHERE s.is_active = 1
-        AND i.duplicate_of IS NULL
-        AND NOT EXISTS (SELECT 1 FROM item_features f WHERE f.item_id = i.id)
-    `).get().backlog;
-  } finally {
-    db.close();
+async function readBacklogs(options) {
+  if (options.readBacklogFeatures || options.readBacklogTopics || options.readBacklogEmbeddings) {
+    const sample = async read => {
+      try {
+        const value = await read?.();
+        return Number.isFinite(value) ? value : null;
+      } catch {
+        return null;
+      }
+    };
+    return {
+      backlogFeatures: await sample(options.readBacklogFeatures),
+      backlogTopics: await sample(options.readBacklogTopics),
+      backlogEmbeddings: await sample(options.readBacklogEmbeddings),
+    };
   }
-}
-
-/**
- * backlog_topics: items that cannot be treated as KG-consumable yet because
- * they lack either the current semantic-lite vector or a dynamic-topic
- * assignment. This mirrors kg-worker's TOPICS_LITE_PENDING and fair_items:
- * non-duplicate rows from active sources only. The topics lane is the current
- * dominant backlog, so it must participate in catch-up separately from
- * features.
- */
-function defaultReadBacklogTopics() {
-  const Database = require('better-sqlite3');
-  const { getDBPath } = require('../config');
-  const db = new Database(getDBPath(), { readonly: true });
   try {
-    return db.prepare(`
-      SELECT COUNT(*) AS backlog
-      FROM information_items i JOIN sources s ON s.id = i.source_id
-      WHERE s.is_active = 1 AND i.duplicate_of IS NULL
-        AND (NOT EXISTS (
-               SELECT 1 FROM item_vectors v
-               WHERE v.item_id = i.id AND v.vector_type = 'semantic-lite'
-                 AND v.model_name = 'eagleye-hash-v1')
-          OR NOT EXISTS (
-               SELECT 1 FROM item_topic_assignments a
-               WHERE a.item_id = i.id AND a.topic_kind = 'dynamic'))
-    `).get().backlog;
-  } finally {
-    db.close();
+    const sample = options.workload;
+    const age = Date.now() - Date.parse(sample?.computed_at);
+    const reusable = age >= 0 && age <= 60000 && sample.backend === (process.env.KG_EMBED_BACKEND || 'hash')
+      && [sample.pending, sample.missing_features, sample.missing_topics, sample.missing_embeddings]
+        .every(value => Number.isSafeInteger(value) && value >= 0);
+    const work = reusable ? sample : require('./kg-metrics').readWorkloadFile();
+    return {
+      backlogFeatures: work.missing_features, backlogTopics: work.missing_topics,
+      backlogEmbeddings: work.missing_embeddings, pending: work.pending, backend: work.backend,
+    };
+  } catch (error) {
+    console.warn('[kg-workload] Unknown backlog:', error.message);
+    return { backlogFeatures: null, backlogTopics: null, backlogEmbeddings: null, pending: null };
   }
 }
 
@@ -249,52 +226,10 @@ function defaultReadPreviousLoad1() {
 }
 
 /**
- * heavy.lock coordination (checklist discipline: bulk work holds the lock
- * and yields on timeout). The lock is held by a `flock … sh -c 'echo
- * locked; timeout H cat'` child chain with stdin piped: release() ends
- * stdin, cat sees EOF and exits, the whole chain exits, the lock FD closes
- * and heavy.lock is free IMMEDIATELY. (Killing the flock parent alone would
- * NOT release the lock: the FD-inheriting sh/sleep child keeps holding it
- * until its sleep expires — review blocker, fixed 2026-10-21.) If this Node
- * process dies, the pipe closes and the same EOF path releases the lock
- * without any release() call; `timeout H` bounds the holder even if stdin
- * never closes. Returns null when the lock cannot be taken within the wait
- * budget (busy → the caller skips this drain cycle).
- */
-function defaultAcquireLock() {
-  const lockPath = process.env.EAGLEYE_HEAVY_LOCK || path.join(REPO_ROOT, 'heavy.lock');
-  const waitSeconds = Number(process.env.EAGLEYE_DRAIN_LOCK_WAIT_SECONDS ?? 30);
-  const holdSeconds = Number(process.env.EAGLEYE_DRAIN_LOCK_HOLD_SECONDS ?? 1800);
-  const wait = Number.isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds : 30;
-  const hold = Number.isFinite(holdSeconds) && holdSeconds > 0 ? holdSeconds : 1800;
-  return new Promise(resolve => {
-    let proc;
-    try {
-      // "locked" on stdout is the only signal that the lock is actually
-      // held (spawn fires before flock finishes waiting).
-      proc = spawn('flock', ['-w', String(wait), lockPath, 'sh', '-c', `echo locked; timeout ${hold} cat`],
-        { stdio: ['pipe', 'pipe', 'ignore'] });
-    } catch {
-      resolve(null);
-      return;
-    }
-    let settled = false;
-    const settle = value => { if (!settled) { settled = true; resolve(value); } };
-    const release = () => {
-      try { proc.stdin.end(); } catch { /* stdin already destroyed */ }
-    };
-    proc.stdin.on('error', () => {}); // EPIPE after the holder exited is fine
-    proc.stdout.on('data', () => settle(release));
-    proc.on('error', () => settle(null));
-    proc.on('close', () => settle(null));
-  });
-}
-
-/**
  * One drain cycle. Order of operations is the contract:
  *   1. switch off → { skipped: 'disabled' }, nothing else touched;
  *   2. probe Salon9 (unreadable/throwing reader → occupied → slow mode),
- *      count backlog_features read-only (unreadable → unknown) and sample
+ *      count missing products read-only (unreadable → unknown) and sample
  *      load1 from loadavgPath (unreadable → null). Exactly one load sample
  *      per cycle, taken before the lock, so a lock-busy cycle still counts
  *      toward the high-load streak (its skip result keeps load1, see 3).
@@ -304,7 +239,7 @@ function defaultAcquireLock() {
  *      previous sample). Mode:
  *        occupied, or 2nd consecutive sample with load1 ≥ 3.0 → 'slow'
  *          (the downgrade adds { type: 'load-downgrade', load1 } to events)
- *        backlog_features > 500 && load1 < 2.5                → 'catchup'
+ *        any of features, embeddings or topics > 500 && load1 < 2.5                → 'catchup'
  *        otherwise                                             → 'steady'
  *      idleWindow (still sent by scripts/kg-drain.js) is accepted and
  *      ignored: R3.1 ruling A replaced the clock trigger with this one;
@@ -324,14 +259,14 @@ function defaultAcquireLock() {
 async function runKGDrain(options = {}) {
   if (!isDrainerEnabled()) return { skipped: 'disabled' };
 
+  const { signal, isCancelled } = options;
+  signal?.throwIfAborted();
   const kg = require('./kg-worker'); // lazy: keeps this module side-effect free
   const {
     readSalon9Count = defaultSalon9Count,
-    readBacklogFeatures = defaultReadBacklogFeatures,
-    readBacklogTopics = defaultReadBacklogTopics,
     readPreviousLoad1 = defaultReadPreviousLoad1,
     loadavgPath = DEFAULT_LOADAVG_PATH,
-    acquireLock = defaultAcquireLock,
+    acquireLock = () => require('./graph-lock').acquireGraphLock(signal),
     runExtract = (sources, limit, opts) => kg.runKGExtract(sources, limit, opts),
     runEmbed = (sources, limit, opts) => kg.runKGEmbed(sources, limit, 64, opts),
     runTopics = (sources, limit, minItems, opts) => kg.runKGTopics(sources, limit, minItems, opts),
@@ -344,22 +279,8 @@ async function runKGDrain(options = {}) {
     occupied = true; // unreadable probe → treat as occupied
   }
 
-  let backlogFeatures = null;
-  try {
-    const count = await readBacklogFeatures();
-    if (typeof count === 'number' && Number.isFinite(count)) backlogFeatures = count;
-  } catch {
-    /* unreadable backlog → unknown → never catch-up */
-  }
-
-  let backlogTopics = null;
-  try {
-    const count = await readBacklogTopics();
-    if (typeof count === 'number' && Number.isFinite(count)) backlogTopics = count;
-  } catch {
-    /* unreadable topic backlog → unknown; feature backlog can still trigger */
-  }
-
+  const backlogs = await readBacklogs(options);
+  const { backlogFeatures, backlogTopics, backlogEmbeddings } = backlogs;
   const load1 = readLoad1(loadavgPath);
   if (load1 !== null && load1 >= DRAIN_TRIGGER.load1High) {
     highLoadStreak += 1;
@@ -385,21 +306,27 @@ async function runKGDrain(options = {}) {
   let mode = 'steady';
   if (occupied || loadDowngrade) {
     mode = 'slow';
-  } else if (((backlogFeatures !== null && backlogFeatures > DRAIN_TRIGGER.backlogFeatures)
-      || (backlogTopics !== null && backlogTopics > DRAIN_TRIGGER.backlogFeatures))
+  } else if ([backlogFeatures, backlogTopics, backlogEmbeddings].some(
+    count => Number.isFinite(count) && count > DRAIN_TRIGGER.backlogFeatures)
       && load1 !== null && load1 < DRAIN_TRIGGER.load1Catchup) {
     mode = 'catchup';
   }
   const caps = drainCaps(mode);
 
+  signal?.throwIfAborted();
   const release = await acquireLock();
   if (!release) return { skipped: 'lock-busy', load1 };
 
   try {
-    const extract = await runExtract(null, caps.extract, { order: caps.order });
-    const embed = await runEmbed(null, caps.embed, { order: caps.order });
-    const topics = await runTopics(null, caps.topics, 5, { order: caps.order, pending: true });
-    return { mode, caps, load1, backlogFeatures, backlogTopics, events, extract, embed, topics };
+    const stage = { order: caps.order };
+    if (Number.isInteger(release.fd)) stage.lockFd = release.fd;
+    if (options.jobId) stage.jobId = options.jobId;
+    if (signal || release.signal) stage.signal = release.signal ? require('./graph-lock').lockSignal(release, signal) : signal;
+    if (isCancelled) stage.isCancelled = isCancelled;
+    const extract = await runExtract(null, caps.extract, stage);
+    const embed = await runEmbed(null, caps.embed, stage);
+    const topics = await runTopics(null, caps.topics, 5, { ...stage, pending: true });
+    return { mode, caps, load1, ...backlogs, events, extract, embed, topics };
   } finally {
     release();
   }

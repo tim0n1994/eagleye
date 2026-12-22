@@ -1,3 +1,14 @@
+LinearUncle
+Fluyeporlaweb
+sheriyuo
+wei_wang
+AI_Whisper_X
+__tinygrad__
+luceboxai
+jietang
+_xjdr
+gitlawb
+CommandCodeAI
 anshuc
 HeMuyu0327
 hcompany_ai
@@ -6,14 +17,13 @@ TheValueist
 aleabitoreddit
 OvertimeGG
 BHVannessa
-PunkAnimates
+MitchDraws
 yoxics
 Tkaylol
 PlaIism
 fakeifys
 jojiFN
 ZitoFN_
-tweaaks
 OnlyTerp
 lunwang1996
 jakevin7
@@ -78,7 +88,6 @@ HuggingModels
 xkajon
 bozhou_ai
 cccchuizi
-Pluvio9yte
 AI_Jasonyu
 GitTrend0x
 FLMdongtianfudi
@@ -99,7 +108,7 @@ sainingxie
 FredaDuan
 rh3cat
 huggingface
-alex_prompter
+alex_verem
 JeffDean
 LiorOnAI
 EMostaque
@@ -237,6 +246,7 @@ ShengjieWa34067
 SterZhang
 Lovable
 YuboWang726
+EurekaLabsAI
 zuo_yuxin
 Letta_AI
 Shiwei_Liu66
@@ -400,6 +410,7 @@ TSVCap
 jillbrownfitnes
 Rius
 sgjames
+halletecco
 om
 moritzKBE
 Q_Q___
@@ -427,6 +438,7 @@ johndoerr
 fdestin
 HLMorgan
 msuster
+JDRIII
 bfeld
 PEHUB
 erichippeau

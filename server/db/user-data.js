@@ -17,8 +17,7 @@ const { redactForStorage } = require('../services/secret-redaction');
 
 const GLOBAL_SCOPE = '';
 
-function getValue(key, userId = GLOBAL_SCOPE) {
-  const db = getDB();
+function getValue(key, userId = GLOBAL_SCOPE, db = getDB()) {
   if (!db) return null;
   const row = db.prepare('SELECT value FROM user_data WHERE key = ? AND user_id = ?')
     .get(key, userId || GLOBAL_SCOPE);

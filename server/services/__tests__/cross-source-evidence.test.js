@@ -10,7 +10,7 @@ const { scoreSignals } = require('../signals-score');
 
 function createItems(db) {
   db.exec(`CREATE TABLE information_items (
-    id TEXT PRIMARY KEY, source_id TEXT, canonical_url TEXT, digest_date TEXT,
+    id TEXT PRIMARY KEY, source_id TEXT, author TEXT, canonical_url TEXT, digest_date TEXT,
     title TEXT DEFAULT 'Introducing a model', created_at TEXT
   ); CREATE INDEX date_idx ON information_items(digest_date);`);
 }
@@ -120,6 +120,7 @@ describe('scoreSignals isolated SQLite integration', () => {
     expect(db.name).toBe(process.env.EAGLEYE_DB_PATH);
     createItems(db);
     db.exec(`CREATE TABLE source_profiles (source_slug TEXT);
+      CREATE TABLE sources (id TEXT PRIMARY KEY, slug TEXT);
       CREATE TABLE ai_summaries (item_id TEXT, ai_title TEXT, one_liner TEXT, short_summary TEXT);
       CREATE TABLE item_tags (item_id TEXT, tag_id TEXT);
       CREATE TABLE tags (id TEXT, name TEXT, type TEXT);

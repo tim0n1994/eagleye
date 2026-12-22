@@ -42,7 +42,9 @@ export const API = {
 
   triggerSync: async () => {
     const res = await fetch(`${API_BASE}/sync`, { method: 'POST' });
-    return await readJSONOnce(res);
+    const data = await readJSONOnce(res);
+    if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+    return data;
   },
 
   syncGet: async () => {

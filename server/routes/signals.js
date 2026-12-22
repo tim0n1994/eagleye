@@ -13,7 +13,7 @@ const {
 } = require('../services/signals');
 const { runJob, JOB_TYPES } = require('../services/jobs');
 const { escapeXML } = require('../services/utils');
-const { sendJSON, sendError, readBody } = require('./_shared');
+const { sendJSON, sendJobReceipt, sendError, readBody } = require('./_shared');
 const { requireAdminPost, positiveInteger } = require('./_validation');
 const { normalizeDigestDate, todayDigestDate } = require('../services/date-contract');
 
@@ -230,17 +230,15 @@ function register(routes) {
     const all = parsed.query.all === 'true' || parsed.query.all === '1';
     if (all) {
       const jobId = await runJob(JOB_TYPES.RESCORE_ALL, { concurrency });
-      return sendJSON(res, 200, {
+      return sendJobReceipt(res, jobId, {
         status: 'ok',
-        job_id: jobId,
         mode: 'rescore-all',
         message: `Full-corpus rescore queued. Poll /api/jobs/${jobId}.`,
       });
     }
     const jobId = await runJob(JOB_TYPES.SCORE_SIGNALS, { date, limit, concurrency });
-    sendJSON(res, 200, {
+    sendJobReceipt(res, jobId, {
       status: 'ok',
-      job_id: jobId,
       mode: 'score-date',
       message: `Signal rescore queued for ${date} (up to ${limit} items). Poll /api/jobs/${jobId}.`,
     });

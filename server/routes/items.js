@@ -28,7 +28,9 @@ function register(routes) {
     const limit = parseInt(parsed.query.limit || '50', 10);
     const offset = parseInt(parsed.query.offset || '0', 10);
 
-    let sql = `SELECT i.*, s.label as source_label, s.label_zh as source_label_zh, s.slug as source_slug FROM information_items i JOIN sources s ON i.source_id = s.id WHERE 1=1`;
+    const fields = 'i.*, s.label AS source_label, s.label_zh AS source_label_zh, s.slug AS source_slug';
+    const from = 'FROM information_items i JOIN sources s ON i.source_id = s.id';
+    const balanced = date && parsed.query.sort === 'source-balanced';
     const params = [];
 
     // Build the WHERE clause once so we can reuse it for the COUNT.
@@ -55,15 +57,35 @@ function register(routes) {
       // Filter before LIMIT/count, so they cannot crowd out real evidence.
       whereSql += ` AND COALESCE(json_extract(CASE WHEN json_valid(i.source_payload) THEN i.source_payload ELSE '{}' END, '$.is_placeholder'), 0) NOT IN (1, 'true')`;
     }
-    sql += whereSql;
-
-    // True total count for the matching set (independent of limit/offset).
-    // Previously returned page length, so the UI couldn't show "showing 50 of 843".
-    const countRow = db.prepare(`SELECT COUNT(*) AS c FROM information_items i JOIN sources s ON i.source_id = s.id WHERE 1=1${whereSql}`).get(...params);
-
-    sql += parsed.query.sort === 'recent'
-      ? ` ORDER BY i.published_at DESC, i.id DESC LIMIT ? OFFSET ?`
-      : ` ORDER BY i.score DESC, i.published_at DESC LIMIT ? OFFSET ?`;
+    const filter = `${from} WHERE 1=1${whereSql}`;
+    let sql = `SELECT ${fields} ${filter}`;
+    let total;
+    let sourceTotals;
+    if (balanced) {
+      const counts = db.prepare(`SELECT s.slug, COUNT(*) AS n ${filter} GROUP BY s.slug`).all(...params);
+      sourceTotals = Object.fromEntries(counts.map(({ slug, n }) => [slug, n]));
+      total = counts.reduce((sum, row) => sum + row.n, 0);
+      // Interleave the best items from each source over the whole day. Rank
+      // narrow rows before expanding the requested page.
+      sql = `
+        WITH page AS (
+          SELECT i.id, i.score, i.published_at,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY i.source_id ORDER BY i.score DESC, i.published_at DESC, i.id DESC
+                 ) AS source_row
+          ${filter}
+          ORDER BY source_row, i.score DESC, i.published_at DESC, i.id DESC
+          LIMIT ? OFFSET ?
+        )
+        SELECT ${fields}
+        FROM page p JOIN information_items i ON i.id = p.id JOIN sources s ON i.source_id = s.id
+        ORDER BY p.source_row, p.score DESC, p.published_at DESC, p.id DESC`;
+    } else {
+      total = db.prepare(`SELECT COUNT(*) AS n ${filter}`).get(...params).n;
+      sql += parsed.query.sort === 'recent'
+        ? ' ORDER BY i.published_at DESC, i.id DESC LIMIT ? OFFSET ?'
+        : ' ORDER BY i.score DESC, i.published_at DESC LIMIT ? OFFSET ?';
+    }
     params.push(limit, offset);
 
     const items = db.prepare(sql).all(...params);
@@ -129,7 +151,11 @@ function register(routes) {
       };
     });
 
-    sendJSON(res, 200, { status: 'ok', items: enriched, total: countRow.c, page_count: enriched.length, score_scale: { score: 'unbounded-legacy' } });
+    sendJSON(res, 200, {
+      status: 'ok', items: enriched, total, page_count: enriched.length,
+      ...(balanced ? { source_totals: sourceTotals } : {}),
+      score_scale: { score: 'unbounded-legacy' },
+    });
   };
 
   // --- Papers API ---

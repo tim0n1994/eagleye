@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -17,17 +18,22 @@ import urllib.request
 UTC = dt.timezone.utc
 TIMERS = ("argus-eagleye-drain.timer", "argus-eagleye-outbox-drain.timer",
           "argus-eagleye-kg-drain.timer", "argus-eagleye-x-following.timer")
-KG_SQL = """
-SELECT COUNT(*) FROM information_items i JOIN sources s ON s.id=i.source_id
-WHERE s.is_active=1 AND i.duplicate_of IS NULL AND (
- NOT EXISTS(SELECT 1 FROM item_features f WHERE f.item_id=i.id) OR
- NOT EXISTS(SELECT 1 FROM item_vectors v WHERE v.item_id=i.id
-   AND v.vector_type='semantic-hash' AND v.model_name='eagleye-hash-v1') OR
- NOT EXISTS(SELECT 1 FROM item_vectors v WHERE v.item_id=i.id
-   AND v.vector_type='semantic-lite' AND v.model_name='eagleye-hash-v1') OR
- NOT EXISTS(SELECT 1 FROM item_topic_assignments a WHERE a.item_id=i.id
-   AND a.topic_kind='dynamic'))
-"""
+
+
+def monitor_workload(db, release, backend):
+    # This monitor is also installed by itself under ~/.local/bin. Load the
+    # calculator shipped with the app release that produced this snapshot.
+    scripts = release / "scripts"
+    if not (scripts / "kg_workload_report.py").is_file():
+        return None
+    sys.path.insert(0, str(scripts))
+    try:
+        from kg_workload_report import workload_totals
+        return workload_totals(db, backend)
+    except (ImportError, OSError):
+        return None
+    finally:
+        sys.path.remove(str(scripts))
 
 
 def epoch(value):
@@ -168,7 +174,6 @@ def database_metrics(db, valid):
                                     "(SELECT 1 FROM ai_summaries s WHERE s.item_id=i.id AND " + valid + ")"),
         "outbox_pending": count("SELECT COUNT(*) FROM outbox WHERE dispatched_at IS NULL"),
         "outbox_oldest": count("SELECT MIN(created_at) FROM outbox WHERE dispatched_at IS NULL"),
-        "kg_pending": count(KG_SQL),
         "active_jobs": count("SELECT COUNT(*) FROM background_jobs WHERE status IN ('running','queued','pending')"),
         "jobs_stuck_6h": count("SELECT COUNT(*) FROM background_jobs WHERE status IN ('running','queued','pending') "
                                "AND COALESCE(started_at,created_at)<datetime('now','-6 hours')"),
@@ -204,7 +209,7 @@ def database_metrics(db, valid):
     return metrics
 
 
-def collect(cfg):
+def collect(cfg, previous_issues=()):
     metrics, faults = {}, []
     for unit in ("argus-eagleye.service",) + TIMERS:
         try:
@@ -212,17 +217,26 @@ def collect(cfg):
                 faults.append("inactive:" + unit)
         except Exception:
             faults.append("unknown:" + unit)
-    try:
-        if unit_property("eagleye-snapshot.timer", "UnitFileState") != "masked":
-            faults.append("snapshot_not_masked")
-        if unit_property("eagleye-snapshot.timer", "ActiveState") != "inactive":
-            faults.append("snapshot_timer_active")
-    except Exception:
-        faults.append("snapshot_state_unknown")
+            if "inactive:" + unit in previous_issues:
+                faults.append("inactive:" + unit)
+    for prop, expected, issue in (
+        ("UnitFileState", "masked", "snapshot_not_masked"),
+        ("ActiveState", "inactive", "snapshot_timer_active"),
+    ):
+        try:
+            if unit_property("eagleye-snapshot.timer", prop) != expected:
+                faults.append(issue)
+        except Exception:
+            faults.append("snapshot_state_unknown")
+            if issue in previous_issues:
+                faults.append(issue)
     metrics["free_gib"] = round(shutil.disk_usage(Path(cfg["DB"]).parent).free / 2**30, 2)
     pid = int(unit_property("argus-eagleye.service", "MainPID") or 0)
     # Read only the flags used by the monitor. Never persist the environment.
     environment = Path("/proc", str(pid), "environ").read_bytes().split(b"\0") if pid else []
+    backend = os.environ.get("KG_EMBED_BACKEND") or next(
+        (entry.partition(b"=")[2].decode("ascii", errors="replace")
+         for entry in environment if entry.startswith(b"KG_EMBED_BACKEND=")), None) or None
     release = Path("/proc", str(pid), "cwd") if pid else Path(__file__).resolve().parents[2]
     with closing(connect_ro(cfg["DB"])) as db:
         key = None
@@ -251,6 +265,9 @@ def collect(cfg):
         except (sqlite3.Error, OSError, subprocess.SubprocessError):
             faults.append("for_you_metrics_unavailable")
         metrics.update(database_metrics(db, cfg["VALID"]))
+        workload = monitor_workload(db, release, backend)
+        metrics["kg_workload"] = workload
+        metrics["kg_pending"] = workload["pending"] if workload is not None else None
     metrics["independent_collection"] = b"COLLECTION_SCHEDULE_ENABLED=1" in environment
     return metrics, faults
 
@@ -307,9 +324,17 @@ def evaluate(metrics, previous, now, fire_floor):
         issues.append("for_you_backlog_stalled_2h")
     for kind, floor in (("enrich", fire_floor), ("kg", 200)):
         pending = metrics[kind + "_pending"]
+        if kind == "kg" and pending is None:
+            issues.append("kg_workload_unavailable")
+            continue
         old_pending = old_metrics.get(kind + "_pending", pending)
         last_progress = previous.get("progress", {}).get(kind, now)
-        if pending < floor or pending < old_pending:
+        if kind == "kg":
+            backend = (metrics.get("kg_workload") or {}).get("backend", "hash")
+            old_backend = (old_metrics.get("kg_workload") or {}).get("backend", "hash")
+            if backend != old_backend:
+                last_progress = now
+        if old_pending is None or pending < floor or pending < old_pending:
             last_progress = now
         if kind == "enrich" and metrics["summaries_total"] > old_metrics.get("summaries_total", metrics["summaries_total"]):
             last_progress = now
@@ -370,7 +395,7 @@ def main():
     now = time.time()
     try:
         cfg = config(args.drainer)
-        metrics, faults = collect(cfg)
+        metrics, faults = collect(cfg, previous.get("issues", []))
         issues.extend(faults)
         if not metrics.get("independent_collection") or metrics.get("scheduler_task") == "pipeline":
             warnings.extend(pipeline_degraded_warnings(metrics))
@@ -379,6 +404,8 @@ def main():
     except Exception as error:
         # Never expose exceptions containing a URL, API key or database content.
         issues.append("monitor_check_failed:" + type(error).__name__)
+        # A failed sample cannot confirm recovery of previously observed faults.
+        issues.extend(issue for issue in previous.get("issues", []) if not issue.startswith("monitor_"))
     state = {"checked_at": dt.datetime.fromtimestamp(now, UTC).isoformat(),
              "issues": sorted(set(issues)), "warnings": warnings,
              "metrics": metrics, "progress": progress}

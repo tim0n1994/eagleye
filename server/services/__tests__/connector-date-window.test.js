@@ -2,26 +2,10 @@
 /* global describe, it, expect, beforeEach, afterEach */
 
 /**
- * D2 日期契约（时间窗判新）— connector 过滤行为测试（RED 先行）。
- *
- * 滑动时间窗来源契约（通用 RSS、创业档案和 SEC 适用各自回补规则）：
- *   1. 条目发布时间 ≥ now − 36h 且 ≤ now + 1h（闭区间）→ 保留；
- *      其中“发布时间在窗内、但条目 UTC 日期 ≠ 本地 digest 日期”的条目必须保留
- *      （旧的 UTC 日期严格相等过滤在 01:00 CST 调度时会错杀全部条目）。
- *   2. 窗外条目（40h 前）与 now+1h 之后的未来条目 → 剔除
- *      （未来条目即便 UTC 日期恰等于 digest 日期也必须剔除）。
- *   3. 保留条目的 digest_date 取本轮传入的 digest 日期（canonical 2026-10-20），
- *      不再取条目自身 UTC 日期。
- *   4. humanoid 的公司页附加门（_scrapePage）在“请求日期 == 本地今天”时必须打开
- *      （现状用 UTC 今天比较，01:00 CST 运行时永远关闭）。
- *
- * 时间基准（不依赖真实时间）：伪造 now = 2026-10-20 01:00 Asia/Shanghai
- * （= 2026-10-19 17:00 UTC），digest 日期 '20261020' / canonical '2026-10-20'。
- *
- * 01:00 CST 边界样例（决策 D2，三条全覆盖）：
- *   ① UTC 前一日 18:00（北京时）发布 = now − 7h，UTC 日期 ≠ digest 日期 → 通过
- *   ② 40h 前发布 → 排除
- *   ③ now + 1h 之后的未来时间戳 → 排除
+ * 以北京时间 2026-10-20 01:00 为基准，区分原文发布时间与本轮请求日期。
+ * 通用新闻时间窗为过去 36 小时至未来 1 小时，SEC 至少回看 7 天。
+ * RSS 保留发布方返回的完整订阅，Startup Archive 另标记为创始人档案。
+ * 无论采用哪种策略，digest_date 都取请求日期。
  *
  * 本文件只测 fetch()（纯抓取+过滤），不触碰 saveItems / 真实网络 / 真实库。
  */
@@ -45,7 +29,7 @@ const DIGEST = '20261020';          // fetchSource 传入 connector 的压缩 di
 const DIGEST_CANONICAL = '2026-10-20';
 
 const T_IN = NOW - 7 * HOUR;   // 2026-10-19T10:00:00Z  窗内；UTC 日期 2026-10-19 ≠ digest 日期（边界样例①）
-const T_OLD = NOW - 40 * HOUR; // 2026-10-17T01:00:00Z  窗外（边界样例②）
+const T_OLD = NOW - 40 * HOUR; // 2026-10-18T01:00:00Z  窗外（边界样例②）
 const T_FUT = NOW + 7 * HOUR;  // 2026-10-20T00:00:00Z  未来（边界样例③）；UTC 日期恰 == digest 日期
 
 const rssDate = (t) => new Date(t).toUTCString();
@@ -101,6 +85,7 @@ function buildHarness(db, respond, environment = {}) {
             if (name === '../db/user-data') return { getValue: () => ({}), setValue: () => {} }; // humanoid endpoint backoff: hermetic stub, never the real user_data DB
             if (name === '../services/x-following-config') return { readBlocklist: () => new Set(), isBlocked: () => false };
             if (name === '../services/outbox') return { registerEvent() {} };
+            if (name === 'cheerio' || name === 'fast-xml-parser') return require(name);
             if (name === './base') return load('connectors/base.js');
             if (name === './hn') return load('connectors/hn.js');
             if (name === './lobsters') return load('connectors/lobsters.js');
@@ -195,7 +180,7 @@ describe('D2 connector date-window filtering (01:00 CST schedule)', () => {
     expectWindowContract(items, { in: 'https://www.v2ex.com/t/1', old: 'https://www.v2ex.com/t/2', fut: 'https://www.v2ex.com/t/3' });
   });
 
-  it('RSS preserves the full publisher feed and its timestamps under the requested digest', async () => {
+  it('RSS preserves the complete feed and original timestamps for the requested digest', async () => {
     // 001 迁移已种子 techmeme（s005），这里只把 feed_url 指到 mock（无种子行时插入）
     db.prepare(`
       INSERT INTO sources (id, slug, label, feed_url) VALUES ('src-tm', 'techmeme', 'Techmeme', 'https://mock.local/techmeme.xml')
@@ -212,11 +197,13 @@ describe('D2 connector date-window filtering (01:00 CST schedule)', () => {
       return new Error(`unexpected url ${url}`);
     });
     const { RSSConnector } = h.load('connectors/rss.js');
-    const items = await new RSSConnector('techmeme').fetch(DIGEST);
+    const connector = new RSSConnector('techmeme');
+    const requested = '20261019'; // 不同于假时钟的本地今天，防止悄悄改用 todayDigestDate()
+    const items = await connector.fetch(requested);
     expect(items.map(i => [i.canonical_url, i.published_at, normalizeDigestDate(i.digest_date)])).toEqual([
-      ['https://example.com/tm-in', isoDate(T_IN), DIGEST_CANONICAL],
-      ['https://example.com/tm-old', isoDate(T_OLD), DIGEST_CANONICAL],
-      ['https://example.com/tm-fut', isoDate(T_FUT), DIGEST_CANONICAL],
+      ['https://example.com/tm-in', isoDate(T_IN), '2026-10-19'],
+      ['https://example.com/tm-old', isoDate(T_OLD), '2026-10-19'],
+      ['https://example.com/tm-fut', isoDate(T_FUT), '2026-10-19'],
     ]);
   });
 
@@ -235,6 +222,33 @@ describe('D2 connector date-window filtering (01:00 CST schedule)', () => {
     const { HumanoidConnector } = h.load('connectors/humanoid.js');
     const items = await new HumanoidConnector().fetch(DIGEST);
     expectWindowContract(items, { in: 'https://example.com/hum-in', old: 'https://example.com/hum-old', fut: 'https://example.com/hum-fut' });
+  });
+
+
+  it('reads Tesla blog JSON, filters unrelated and old posts, and rejects broken listings', () => {
+    const h = buildHarness(db, () => '');
+    const { HumanoidConnector } = h.load('connectors/humanoid.js');
+    const connector = new HumanoidConnector();
+    const parse = (items, extra = '') => connector._scrapePage(
+      '<script type="application/json" data-info="react-data-list_view_42">' +
+      JSON.stringify({ data: { engine: 'blog_posts', items } }) + '</script>' + extra,
+      DIGEST, 'Tesla Optimus', 'https://www.tesla.cn/blog');
+    const post = { url: '/blog/new', heading: '工厂更新', summary: '<p>Optimus 进展</p>', published_date: '2026 年 10 月 19 日' };
+    const news = parse([post, { ...post, url: '/blog/old', heading: 'Optimus 旧闻', published_date: 'October 7, 2024' },
+      { ...post, url: '/blog/car', heading: '汽车', summary: '' }]);
+    expect(news.map(item => item.canonical_url)).toEqual(['https://www.tesla.cn/blog/new']);
+    expect(news[0].original_summary).toBe('Optimus 进展');
+    expect(parse([{ ...post, published_date: 'October 7, 2024' }])).toEqual([]);
+    const anchor = '<a href="https://www.tesla.cn/blog/new">Optimus other long title</a>';
+    const old = { ...post, published_date: 'October 7, 2024' };
+    expect(parse([old], anchor)).toEqual([]);
+    expect(parse([post], anchor)).toHaveLength(1);
+    expect(parse([post, { ...post, url: 'https://www.tesla.cn/blog/new/?ref=foo', heading: 'Optimus 同文' }])).toHaveLength(1);
+    const broken = '<script type="application/json" data-info="react-data-list_view_1">{</script>';
+    expect(parse([post], broken)).toHaveLength(1);
+    expect(() => parse(null, broken)).toThrow(/No recognizable/);
+    expect(() => parse([])).toThrow(/No recognizable/);
+    expect(() => parse([{ ...post, url: 'https://other.test/blog/foreign' }])).toThrow(/No recognizable/);
   });
 
   it('physical-ai-humanoid scrapes company pages when the requested digest date is local today (01:00 CST run)', async () => {
@@ -302,47 +316,57 @@ describe('D2 connector date-window filtering (01:00 CST schedule)', () => {
     expect(items).toHaveLength(0);
   });
 
-  it('startup-archive preserves individual evergreen articles from its configured publisher RSS', async () => {
-    const url = 'https://mock.local/founders.xml';
-    db.prepare('UPDATE sources SET feed_url = ? WHERE slug = ?').run(url, 'startup-archive');
-    const h = buildHarness(db, request => {
-      if (request !== url) throw new Error('Unexpected archive URL');
-      return rssXml([
-        ['Ada on shipping', 'https://ex.com/ada', T_IN],
-        ['Grace on compilers', 'https://ex.com/grace', T_OLD],
-      ]);
-    });
-    const { StartupArchiveConnector } = h.load('connectors/startup-archive.js');
-    const items = await new StartupArchiveConnector().fetch(DIGEST);
-    expect(h.calls).toEqual([url]);
-    expect(items.map(i => [i.canonical_url, i.published_at, normalizeDigestDate(i.digest_date),
-      JSON.parse(i.source_payload).content_kind])).toEqual([
-      ['https://ex.com/ada', isoDate(T_IN), DIGEST_CANONICAL, 'founder_archive'],
-      ['https://ex.com/grace', isoDate(T_OLD), DIGEST_CANONICAL, 'founder_archive'],
+  it('Startup Archive reads the configured RSS and keeps each historical article, date and archive tag', async () => {
+    for (const migration of ['002_i18n_translations.sql', '054_restore_startup_archive.sql']) {
+      db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations', migration), 'utf8'));
+    }
+    const { feed_url: feed } = db.prepare("SELECT feed_url FROM sources WHERE slug = 'startup-archive'").get();
+    expect(new URL(feed).hostname).toBe('rss.beehiiv.com');
+    const entries = Array.from({ length: 21 }, (_, i) => [
+      'Founder story ' + i, 'https://www.startuparchive.org/p/story-' + i, Date.UTC(2026, 2, 31 - i),
     ]);
+    const h = buildHarness(db, url => url === feed ? rssXml(entries) : new Error('unexpected URL'));
+    const { StartupArchiveConnector } = h.load('connectors/startup-archive.js');
+    const items = await new StartupArchiveConnector().fetch('20261019');
+    expect(h.calls).toEqual([feed]);
+    expect(items.map(i => [
+      i.title, i.canonical_url, i.published_at, normalizeDigestDate(i.digest_date),
+      JSON.parse(i.source_payload).content_kind,
+    ])).toEqual(entries.map(([title, url, time]) => [title, url, isoDate(time), '2026-10-19', 'founder_archive']));
   });
 
-  it('sec-8k retains filings across the seven-day overlap and excludes future and older filings', async () => {
-    // 只放行 NVDA（cik 0001045810）一家：其余 26 家抛错走 catch，
-    // 既省时也免去每家 200ms 的 SEC 限速睡眠。
-    const h = buildHarness(db, (url) => {
-      if (url === 'https://data.sec.gov/submissions/CIK0001045810.json') {
-        return JSON.stringify({ filings: { recent: {
-          form: ['8-K', '8-K', '8-K', '10-K', '8-K'],
-          filingDate: ['2026-10-19', '2026-10-16', '2026-10-21', '2026-10-19', '2026-10-12'],
-          accessionNumber: ['0001045810-26-000001', '0001045810-26-000002', '0001045810-26-000003', '0001045810-26-000004', '0001045810-26-000005'],
-          primaryDocument: ['nvda8k.htm', 'nvda8k2.htm', 'nvda8k3.htm', 'nvda10k.htm', 'old8k.htm'],
-          items: ['2.02', '5.02', '8.01', '', '5.02'],
-        } } });
-      }
-      return new Error('offline');
-    });
+  it('SEC keeps seven days of current reports including weekends, rejects future and invalid filings', async () => {
+    const recent = {
+      form: ['8-K', '8-K', '6-K/A', '8-K', '8-K', '10-K', '8-K'],
+      filingDate: ['2026-10-19', '2026-10-16', '2026-10-13', '2026-10-12', '2026-10-21', '2026-10-19', '2026-09-31'],
+    };
+    recent.accessionNumber = recent.form.map((_, i) => '0001045810-26-00000' + (i + 1));
+    recent.primaryDocument = recent.form.map((_, i) => 'filing' + (i + 1) + '.htm');
+    const h = buildHarness(db, url => url === 'https://data.sec.gov/submissions/CIK0001045810.json'
+      ? JSON.stringify({ filings: { recent } }) : new Error('offline'));
     const { SEC8KConnector } = h.load('connectors/sec-8k.js');
-    const items = await new SEC8KConnector().fetch(DIGEST);
+    const connector = new SEC8KConnector();
+    const items = await connector.fetch(DIGEST);
+    const base = 'https://www.sec.gov/Archives/edgar/data/1045810/';
     expect(items.map(i => [i.canonical_url, i.published_at, normalizeDigestDate(i.digest_date)])).toEqual([
-      ['https://www.sec.gov/Archives/edgar/data/1045810/000104581026000001/nvda8k.htm', isoDate(Date.UTC(2026, 9, 19)), DIGEST_CANONICAL],
-      ['https://www.sec.gov/Archives/edgar/data/1045810/000104581026000002/nvda8k2.htm', isoDate(Date.UTC(2026, 9, 16)), DIGEST_CANONICAL],
+      [base + '000104581026000001/filing1.htm', '2026-10-19T00:00:00.000Z', DIGEST_CANONICAL],
+      [base + '000104581026000002/filing2.htm', '2026-10-16T00:00:00.000Z', DIGEST_CANONICAL],
+      [base + '000104581026000003/filing3.htm', '2026-10-13T00:00:00.000Z', DIGEST_CANONICAL],
     ]);
+    // filingDate 精度为日。10 月 12 日零时到 19 日零时恰好 168 小时。
+    const boundary = Date.UTC(2026, 9, 19);
+    const oldest = base + '000104581026000004/filing4.htm';
+    vi.setSystemTime(boundary);
+    expect((await connector.fetch(DIGEST)).map(i => i.canonical_url)).toContain(oldest);
+    vi.setSystemTime(boundary + 1);
+    const afterBoundary = await connector.fetch(DIGEST);
+    expect(afterBoundary.map(i => i.canonical_url)).toEqual(items.map(i => i.canonical_url));
+
+    // JS 会把不存在的 9 月 31 日自动改为 10 月 1 日；同一天的真实申报必须保留。
+    vi.setSystemTime(Date.UTC(2026, 9, 2));
+    recent.filingDate[0] = '2026-10-01';
+    const october = await connector.fetch('20261002');
+    expect(october.map(i => i.canonical_url)).toEqual([base + '000104581026000001/filing1.htm']);
   });
 
   it('sec-8k stops immediately when SEC blocks the host', async () => {

@@ -74,7 +74,7 @@ describe('R3.0 — generateDailyDigest excludes soft-marked duplicate rows', () 
     prompts = [];
     provider = { isPool: true, name: 'pool', model: 'pool-model', callWithMetadata: vi.fn(async prompt => {
       prompts.push(prompt);
-      return response(digestOf(['fresh']));
+      return response(digestOf(['1']));
     }) };
     digest = loadService('llm-digest', {
       '../db/connection': { getDB: () => db },
@@ -107,10 +107,10 @@ describe('R3.0 — generateDailyDigest excludes soft-marked duplicate rows', () 
 
     expect(result).toMatchObject({ headline: '今日发布' });
     const joined = prompts.join('\n');
-    expect(joined, '真实条目进入 prompt').toContain('item_id=fresh');
-    expect(joined, '组首行进入 prompt').toContain('item_id=first');
-    expect(joined, 'dup 行即使 score 最高也不得进入 prompt').not.toContain('item_id=dup-hot');
-    expect(joined).not.toContain('item_id=dup-warm');
+    expect(joined, '真实条目进入 prompt').toContain('Article fresh');
+    expect(joined, '组首行进入 prompt').toContain('Article first');
+    expect(joined, 'dup 行即使 score 最高也不得进入 prompt').not.toContain('Article dup-hot');
+    expect(joined).not.toContain('Article dup-warm');
     expect(joined, '候选数按非 dup 口径').toContain('今日重要新闻（2条）');
     expect(db.prepare('SELECT item_count FROM daily_digests').get().item_count, 'item_count 按非 dup 条数落库').toBe(2);
   });
@@ -123,19 +123,51 @@ describe('R3.0 — generateDailyDigest excludes soft-marked duplicate rows', () 
       for (let index = 0; index < 30; index++) addItem(`item-${index}`, { score: 30 - index });
       provider.callWithMetadata.mockImplementationOnce(async prompt => {
         prompts.push(prompt);
-        return response(digestOf(['first']));
+        return response(digestOf(['1']));
       });
 
       await digest.generateDailyDigest('2026-10-19');
 
       expect(prompts[0]).toContain('今日重要新闻（25条）');
-      expect(prompts[0]).toContain('item_id=item-23');
-      expect(prompts[0]).not.toContain('item_id=item-24');
+      expect(prompts[0]).toContain('Article item-23');
+      expect(prompts[0]).not.toContain('Article item-24');
       expect(db.prepare('SELECT item_count FROM daily_digests').get().item_count).toBe(25);
     } finally {
       if (previousLimit === undefined) delete process.env.DIGEST_ITEM_LIMIT;
       else process.env.DIGEST_ITEM_LIMIT = previousLimit;
     }
+  });
+
+
+  it('repairs the invalid field on the bounded retry, without reflecting model text', async () => {
+    addItem('story');
+    const bad = digestOf(['not-a-valid-id-private']);
+    const invalid = Object.assign(new Error('LLM request failed (VALIDATION_ERROR)'), { code: 'VALIDATION_ERROR' });
+    provider.callWithMetadata.mockImplementationOnce(async (_prompt, opts) => {
+      if (!opts.validate(bad)) throw invalid;
+      return response(bad);
+    });
+    const out = await digest.generateDailyDigest('2026-10-19');
+    expect(out.top_signals[0].item_ids).toEqual(['story']);
+    expect(provider.callWithMetadata).toHaveBeenCalledTimes(2);
+    const retry = provider.callWithMetadata.mock.calls[1][0];
+    expect(retry).toContain('top_signals.item_ids');
+    expect(retry).not.toContain('not-a-valid-id-private');
+    expect(console.warn.mock.calls.flat().join(' ')).toContain('top_signals.item_ids');
+    expect(console.warn.mock.calls.flat().join(' ')).not.toContain('not-a-valid-id-private');
+  });
+
+  it('rejects malformed references, missing groups, and blank values without saving placeholders', async () => {
+    addItem('story');
+    const samples = [digestOf([['1']]), { ...digestOf(['1']), paper_watch: null },
+      { ...digestOf(['1']), risk_watch: [{risk:'空证据',evidence:' ',item_ids:['1']}] },
+      { ...digestOf(['1']), top_signals: [] }];
+    provider.callWithMetadata.mockImplementation(async (_prompt, opts) => {
+      for (const sample of samples) if (opts.validate(sample)) return response(sample);
+      throw Object.assign(new Error('LLM request failed (TIMEOUT)'), {code:'TIMEOUT'});
+    });
+    expect(await digest.generateDailyDigest('2026-10-19')).toBe(null);
+    expect(db.prepare('SELECT COUNT(*) c FROM daily_digests').get().c).toBe(0);
   });
 
   it('a date whose rows are all dups is skipped: no LLM call, no daily_digests row, non-dup caliber reason', async () => {

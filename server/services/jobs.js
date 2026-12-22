@@ -8,7 +8,7 @@
  * - Background enrichment pipeline (fetch → enrich → digest)
  */
 
-const { getDB } = require('../db/connection');
+const { getDB, recordCheckpoint, writeTransaction = (db, _label, work) => db.transaction(work).immediate() } = require('../db/connection');
 const { enrichItems, generateDailyDigest } = require('./llm');
 const { normalizeDigestDate, todayDigestDate } = require('./date-contract');
 
@@ -21,7 +21,21 @@ const crypto = require('crypto');
 const jobControllers = new Map();
 const jobLeases = new Map();
 const leaseColumnCache = new WeakMap();
-const WORKER_ID = `worker-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+// A PID alone may identify a different process after a restart. Hash the
+// Linux boot and start ticks together so jobs do not expose the host boot ID.
+function processInstance(pid) {
+  if (process.platform !== 'linux') return null;
+  try {
+    const fs = require('node:fs');
+    const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+    const ticks = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8');
+    return crypto.createHash('sha256').update(boot + ticks).digest('hex').slice(0, 16);
+  } catch {
+    return null;
+  }
+}
+const WORKER_ID = `worker-${process.pid}-${crypto.randomUUID().slice(0, 8)}-${processInstance(process.pid) || 'unknown'}`;
 
 function generateId() {
   return crypto.randomUUID();
@@ -59,9 +73,6 @@ const SINGLETON_JOB_TYPES = new Set([
   JOB_TYPES.TRANSLATE_BACKFILL,
   JOB_TYPES.X_FOLLOWING_SYNC,
   JOB_TYPES.RESCORE_ALL,
-  // The KG drain must be a true singleton — the enrich drainer's known gap
-  // (ENRICH_ITEMS is NOT a singleton) must not be copied: a second 2h fire
-  // while one drain runs reuses the in-flight job instead of doubling load.
   JOB_TYPES.KG_DRAIN,
 ]);
 
@@ -127,7 +138,7 @@ function claimJob(jobId, workerId) {
     `).run(jobId).changes > 0;
     return { claimed, reason: claimed ? 'legacy' : 'not-queued', epoch: null };
   }
-  return db.transaction(() => {
+  return writeTransaction(db, 'job.claim', () => {
     const expiry = new Date(Date.now() + leaseTtlMs()).toISOString();
     const claimed = db.prepare(`
       UPDATE background_jobs
@@ -140,29 +151,116 @@ function claimJob(jobId, workerId) {
       ? Number(db.prepare('SELECT lease_epoch FROM background_jobs WHERE id = ?').get(jobId).lease_epoch)
       : null;
     return { claimed, reason: claimed ? 'lease-acquired' : 'not-queued', epoch };
-  })();
+  });
 }
 
-function commitJobOutcome(jobId, expectedEpoch, apply) {
+function outcomeJournal(db) {
+  if (!db?.name || db.memory || db.name === ':memory:') return null;
+  return require('./job-outcomes').journalFor(db);
+}
+
+function commitJobOutcome(jobId, expectedEpoch, apply, expectedStatus) {
   const db = getDB();
   if (!db) return { committed: false, reason: 'no-database' };
   if (!hasLeaseColumns(db) || expectedEpoch === null) {
     apply();
     return { committed: true, reason: 'unverified' };
   }
-  return db.transaction(() => {
-    const row = db.prepare('SELECT lease_epoch FROM background_jobs WHERE id = ?').get(jobId);
+  return writeTransaction(db, 'job.outcome', () => {
+    const row = db.prepare('SELECT status, lease_owner, lease_epoch FROM background_jobs WHERE id = ?').get(jobId);
     if (!row) return { committed: false, reason: 'job-missing' };
-    if (Number(row.lease_epoch ?? 0) !== expectedEpoch) return { committed: false, reason: 'lease-stale' };
+    if (row.status === 'cancelled') return { committed: false, reason: 'cancelled' };
+    if (expectedStatus && row.status === expectedStatus && row.lease_owner === WORKER_ID &&
+        Number(row.lease_epoch) === expectedEpoch) return { committed: true, reason: 'already-published' };
+    if (row.lease_owner !== WORKER_ID || row.status !== 'running' || Number(row.lease_epoch ?? 0) !== expectedEpoch) return { committed: false, reason: 'lease-stale' };
     apply();
     return { committed: true, reason: 'lease-current' };
-  })();
+  });
 }
 
-function isStaleLeaseWriter(db, id) {
-  if (!jobLeases.has(id) || !hasLeaseColumns(db)) return false;
-  const row = db.prepare('SELECT lease_epoch FROM background_jobs WHERE id = ?').get(id);
-  return !row || Number(row.lease_epoch ?? 0) !== jobLeases.get(id);
+// Retry only publication of the captured outcome. This never re-enters a
+// connector, model or KG stage. Each attempt checks the original lease.
+async function publishOutcome(jobId, epoch, apply, captured) {
+  const deadline = Date.now() + 90000;
+  let delay = 250;
+  let journal;
+  let file;
+  for (;;) {
+    let commit;
+    try {
+      commit = commitJobOutcome(jobId, epoch, apply, captured?.status);
+    } catch (error) {
+      if (!/^SQLITE_(BUSY|LOCKED)/.test(error.code)) throw error;
+      if (!file && captured && Number.isSafeInteger(epoch)) {
+        try {
+          journal = outcomeJournal(getDB());
+          if (journal) {
+            file = journal.put({ jobId, owner: WORKER_ID, epoch, status: captured.status,
+              result: captured.result ? (typeof captured.result === 'string' ? captured.result : JSON.stringify(captured.result)) : null,
+              error: captured.error });
+          }
+        } catch (ioError) { console.error('[job-outcome] could not spool', jobId, ioError.message); }
+      }
+      if (Date.now() >= deadline) {
+        console.error('[job-outcome] publication timed out', jobId, file ? 'queued for replay' : 'no durable outcome');
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, deadline - Date.now())));
+      delay = Math.min(5000, delay * 2);
+      continue;
+    }
+    if (file && (commit.committed || ['cancelled', 'lease-stale', 'job-missing'].includes(commit.reason))) {
+      try { journal.remove(file); } catch (error) { console.warn('[job-outcome] cleanup deferred', jobId, error.message); }
+      console.info('[job-outcome] settled', jobId, commit.reason);
+    }
+    return commit;
+  }
+}
+
+// Fence the UPDATE itself. A separate preflight SELECT can race recovery.
+function saveProgress(db, id, value) {
+  const result = typeof value === 'string' ? value : JSON.stringify(value);
+  const epoch = jobLeases.get(id);
+  if (epoch === undefined && hasLeaseColumns(db)) return;
+  if (epoch === null || epoch === undefined) {
+    return db.prepare("UPDATE background_jobs SET result = ? WHERE id = ? AND status = 'running'").run(result, id);
+  }
+  return db.prepare(`UPDATE background_jobs SET result = ? WHERE id = ?
+    AND status = 'running' AND lease_epoch = ? AND lease_owner = ?`).run(result, id, epoch, WORKER_ID);
+}
+
+// SQLite and the scheduled drain share a local machine. A service restart
+// must not invalidate a live worker belonging to a different process.
+function otherWorkerAlive(job) {
+  if (!job.lease_owner || job.lease_owner === WORKER_ID) return false;
+  const owner = /^worker-(\d+)-[^-]+(?:-([a-f0-9]{16}))?/.exec(job.lease_owner);
+  const pid = Number(owner?.[1]);
+  const fresh = Date.parse(job.lease_expiry) > Date.now();
+  if (!pid) return fresh;
+  if (pid === process.pid) return false;
+  try { process.kill(pid, 0); }
+  catch (error) { return error.code !== 'ESRCH' && fresh; }
+  const identity = owner[2] && processInstance(pid);
+  return identity ? owner[2] === identity : fresh;
+}
+
+function renewJobLease(jobId, epoch) {
+  if (epoch === null || epoch === undefined) return;
+  const timer = setInterval(() => {
+    try {
+      const result = getDB().prepare(`UPDATE background_jobs SET lease_expiry = ?
+        WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_epoch = ?`)
+        .run(new Date(Date.now() + leaseTtlMs()).toISOString(), jobId, WORKER_ID, epoch);
+      if (!result.changes) {
+        clearInterval(timer);
+        jobControllers.get(jobId)?.abort(new Error('Job no longer owns its lease'));
+      }
+    } catch (error) {
+      console.warn('[job-lease] Renewal failed', jobId, error.message);
+    }
+  }, Math.max(100, Math.min(60000, Math.floor(leaseTtlMs() / 3))));
+  timer.unref();
+  return timer;
 }
 
 function staleLeaseResult(jobId, jobType, epoch, error) {
@@ -181,9 +279,20 @@ function checkpointWALAfterJob(jobId, jobType) {
   try {
     const db = getDB();
     if (!db) return;
-    db.pragma('wal_checkpoint(TRUNCATE)');
-    console.log(`  🧹 WAL checkpoint (TRUNCATE) after ${jobType} job ${jobId}`);
+    // A reader may pin a WAL snapshot. Do not wait out the full writer
+    // timeout on the HTTP thread for an opportunistic checkpoint.
+    const timeout = db.pragma('busy_timeout', { simple: true });
+    try {
+      db.pragma('busy_timeout = 0');
+      const [result] = db.pragma('wal_checkpoint(TRUNCATE)');
+      recordCheckpoint?.({ job_type: jobType, ...result });
+      if (result.busy) console.warn('[sqlite-checkpoint] Deferred', jobType, result);
+      else console.log(`  🧹 WAL checkpoint (TRUNCATE) after ${jobType} job ${jobId}`);
+    } finally {
+      db.pragma('busy_timeout = ' + timeout);
+    }
   } catch (err) {
+    recordCheckpoint?.({ job_type: jobType, error: err.code || 'checkpoint_failed' });
     console.warn(`  ⚠  WAL checkpoint after ${jobType} job ${jobId} failed: ${err?.message || err}`);
   }
 }
@@ -204,39 +313,37 @@ function requestedJob(jobType, params) {
   return existing;
 }
 
-function createJob(jobType, params = {}) {
-  const db = getDB();
-  if (!db) return null;
-
+// Request-ID replay, singleton admission, INSERT and claim share a single
+// write reservation. Only the creator may launch the executor after COMMIT.
+function admitJob(db, jobType, params) {
+  const requested = requestedJob(jobType, params);
+  if (requested) return { id: requested.id };
   if (!params.allowConcurrent && SINGLETON_JOB_TYPES.has(jobType)) {
-    const existing = db.prepare(`
-      SELECT id FROM background_jobs
+    let existing = db.prepare(`SELECT * FROM background_jobs
       WHERE job_type = ? AND status IN ('queued', 'running')
-      ORDER BY created_at DESC
-      LIMIT 1
-    `).get(jobType);
-    if (existing?.id) return existing.id;
+      ORDER BY created_at DESC LIMIT 1`).get(jobType);
+    // A CLI may exit independently of the HTTP process. A local executor
+    // can also exhaust its outcome retries. Neither should block all later
+    // singleton requests. Never reclaim a still-running local controller.
+    const inactive = existing?.lease_owner === WORKER_ID
+      ? !jobControllers.has(existing.id) : existing && !otherWorkerAlive(existing);
+    if (existing?.status === 'running' && inactive && /^worker-\d+-/.test(existing.lease_owner)
+        && Date.parse(existing.lease_expiry) <= Date.now() && !outcomeJournal(db)?.has(existing)) {
+      db.prepare(`UPDATE background_jobs SET status = 'failed', error = 'Worker exited before recording outcome',
+        completed_at = datetime('now'), lease_epoch = lease_epoch + 1, lease_owner = NULL,
+        lease_expiry = NULL WHERE id = ?`).run(existing.id);
+      existing = null;
+    }
+    if (existing && params.requestId) throw new Error('Another bounded job is already active');
+    if (existing) return existing;
   }
-
+  if (isJobIntakePaused()) return null;
   const id = params.requestId || generateId();
-  const inserted = db.prepare(`
-    INSERT ${params.requestId ? 'OR IGNORE' : ''} INTO background_jobs (id, job_type, status, params)
-    VALUES (?, ?, 'queued', ?)
-  `).run(id, jobType, JSON.stringify(params));
-  if (!inserted.changes && params.requestId) return requestedJob(jobType, params)?.id || null;
-
-  return id;
-}
-
-function getActiveSingletonJob(jobType) {
-  const db = getDB();
-  if (!db || !SINGLETON_JOB_TYPES.has(jobType)) return null;
-  return db.prepare(`
-    SELECT id FROM background_jobs
-    WHERE job_type = ? AND status IN ('queued', 'running')
-    ORDER BY created_at DESC
-    LIMIT 1
-  `).get(jobType) || null;
+  db.prepare(`INSERT INTO background_jobs (id, job_type, status, params)
+    VALUES (?, ?, 'queued', ?)`).run(id, jobType, JSON.stringify(params));
+  const claim = claimJob(id, WORKER_ID);
+  if (!claim.claimed) throw new Error('New job could not be claimed');
+  return { id, claim, job: getJob(id) };
 }
 
 function updateJobStatus(id, status, result = null, error = null) {
@@ -274,15 +381,9 @@ function updateJobStatus(id, status, result = null, error = null) {
 function updateJobProgress(id, result) {
   const db = getDB();
   if (!db || !id) return;
-  if (isStaleLeaseWriter(db, id)) return;
   const row = db.prepare('SELECT job_type, result FROM background_jobs WHERE id = ? AND status = ?').get(id, 'running');
-  if (row?.job_type === JOB_TYPES.FULL_PIPELINE) {
-    db.prepare('UPDATE background_jobs SET result = ? WHERE id = ? AND status = ?')
-      .run(JSON.stringify(mergePipelineProgress(row.result, result)), id, 'running');
-    return;
-  }
-  db.prepare('UPDATE background_jobs SET result = ? WHERE id = ? AND status = ?')
-    .run(typeof result === 'string' ? result : JSON.stringify(result), id, 'running');
+  if (!row) return;
+  saveProgress(db, id, row.job_type === JOB_TYPES.FULL_PIPELINE ? mergePipelineProgress(row.result, result) : result);
 }
 
 const PIPELINE_STAGES = [
@@ -358,7 +459,6 @@ function mergePipelineProgress(existingRaw, incoming) {
 function updatePipelineStage(jobId, stageKey, status, detail = null, result = null) {
   const db = getDB();
   if (!db || !jobId) return;
-  if (isStaleLeaseWriter(db, jobId)) return;
   const row = db.prepare('SELECT result FROM background_jobs WHERE id = ? AND status = ?').get(jobId, 'running');
   const progress = parseProgress(row?.result);
   const next = progress?.pipeline ? progress : emptyPipelineProgress();
@@ -374,8 +474,7 @@ function updatePipelineStage(jobId, stageKey, status, detail = null, result = nu
       if (result !== null) stage.result = result;
     }
   }
-  db.prepare('UPDATE background_jobs SET result = ? WHERE id = ? AND status = ?')
-    .run(JSON.stringify(next), jobId, 'running');
+  saveProgress(db, jobId, next);
 }
 
 function getJob(id) {
@@ -627,13 +726,14 @@ function seedResumeProgress(jobId, originalProgress, resumeFromStage, resumeOf, 
   progress.root_resume_of = rootResumeOf;
   progress.resumed_from_stage = resumeFromStage;
   progress.updated_at = new Date().toISOString();
-  db.prepare('UPDATE background_jobs SET result = ? WHERE id = ? AND status = ?')
-    .run(JSON.stringify(progress), jobId, 'running');
+  saveProgress(db, jobId, progress);
 }
 
 function reconcileInterruptedJobs({ recover = false } = {}) {
   const db = getDB();
-  if (!db) return 0;
+  if (!db) return { count: 0, resumePlans: [], refusedPlans: [] };
+  const journal = outcomeJournal(db);
+  journal?.replay();
   const reason = 'Server restarted before this background job completed';
   const now = new Date().toISOString();
   const leaseClauses = hasLeaseColumns(db)
@@ -641,8 +741,9 @@ function reconcileInterruptedJobs({ recover = false } = {}) {
     : '';
   const resumePlans = [];
   const refusedPlans = [];
-  const count = db.transaction(() => {
-    const interrupted = db.prepare("SELECT * FROM background_jobs WHERE status IN ('running', 'queued')").all();
+  const count = writeTransaction(db, 'job.reconcile', () => {
+    const interrupted = db.prepare("SELECT * FROM background_jobs WHERE status IN ('running', 'queued')").all()
+      .filter(job => !otherWorkerAlive(job) && !journal?.has(job));
     // 终态参数化：恢复路径除了 failed，还可能就地收敛为 completed。
     const update = db.prepare(`UPDATE background_jobs SET status = ?, completed_at = ?, error = ?, result = ?${leaseClauses}
       WHERE id = ? AND status IN ('running', 'queued')`);
@@ -702,7 +803,7 @@ function reconcileInterruptedJobs({ recover = false } = {}) {
       update.run(terminalStatus, now, terminalStatus === 'completed' ? null : failureReason, JSON.stringify(result), job.id);
     }
     return interrupted.length;
-  })();
+  });
 
   return { count, resumePlans, refusedPlans };
 }
@@ -831,6 +932,16 @@ function isJobCancelled(id) {
   return row && row.status === 'cancelled';
 }
 
+// Model calls can outlive a lease. Recheck inside the caller's existing
+// write reservation, without treating a recovered job as a user cancellation
+// in the executor's terminal-state logic.
+function isJobExecutionStopped(id) {
+  const epoch = jobLeases.get(id);
+  if (!Number.isInteger(epoch)) return isJobCancelled(id);
+  return !getDB()?.prepare(`SELECT 1 FROM background_jobs WHERE id = ?
+    AND status = 'running' AND lease_owner = ? AND lease_epoch = ?`).get(id, WORKER_ID, epoch);
+}
+
 // ─── Job Executors ──────────────────────────────────────────────────────
 
 /**
@@ -843,14 +954,31 @@ async function executeJob(jobId) {
 
   const claim = claimJob(jobId, WORKER_ID);
   if (!claim.claimed) return parseProgress(job.result);
+  return runClaimedJob(job, claim);
+}
+
+async function runClaimedJob(job, claim) {
+  const jobId = job.id;
   jobLeases.set(jobId, claim.epoch);
+  const heartbeat = renewJobLease(jobId, claim.epoch);
 
   const controller = new AbortController();
   jobControllers.set(jobId, controller);
   const signal = controller.signal;
   try {
-    let result;
+    return await completeJob(job, claim, signal);
+  } finally {
+    clearInterval(heartbeat);
+    jobControllers.delete(jobId);
+    jobLeases.delete(jobId);
+    if (WAL_CHECKPOINT_JOB_TYPES.has(job.job_type)) checkpointWALAfterJob(jobId, job.job_type);
+  }
+}
 
+async function completeJob(job, claim, signal) {
+  const jobId = job.id;
+  let result;
+  try {
     switch (job.job_type) {
       case JOB_TYPES.FETCH_ALL: {
         const { syncAllSources } = require('./sync');
@@ -941,7 +1069,7 @@ async function executeJob(jobId) {
             return buildTopicGraph(date, { jobId, signal });
           }],
           ['kg_worker', { sources: 'All active sources / 所有活跃信息源' },
-            () => runKGFullPipeline(null)],
+            () => runKGFullPipeline(null, { jobId, signal, isCancelled: () => isJobCancelled(jobId) })],
           ['entity_momentum', { message: 'Computing entity momentum' }, () => {
             const { updateEntityMomentum } = require('./source-profiles');
             return updateEntityMomentum();
@@ -965,8 +1093,9 @@ async function executeJob(jobId) {
           }],
           ['digest', { date }, async () => {
             const digest = await generateDailyDigest(date, { jobId, signal });
-            if (digest?.id) return { generated: true, id: digest.id };
-            if (digest?.__skipped) return { generated: false, skipped: true, reason: digest.reason };
+            const details = digest?.selection ? { selection: digest.selection } : {};
+            if (digest?.id) return { generated: true, id: digest.id, ...details };
+            if (digest?.__skipped) return { generated: false, skipped: true, reason: digest.reason, ...details };
             return { generated: false, error: 'Digest LLM call failed (empty/unparseable response or exception)' };
           }],
           ['hierarchy', { message: 'Building concept graph from tags' }, () => {
@@ -989,7 +1118,8 @@ async function executeJob(jobId) {
         // hanging. Params (idleWindow) pass straight through.
         const params = JSON.parse(job.params || '{}');
         const { runKGDrain } = require('./kg-drainer');
-        result = await runKGDrain({ jobId, signal, ...params });
+        // A timer can own this job in another process from the cancelling API.
+        result = await runKGDrain({ ...params, jobId, signal, isCancelled: () => isJobCancelled(jobId) });
         break;
       }
 
@@ -1011,8 +1141,7 @@ async function executeJob(jobId) {
         const params = JSON.parse(job.params || '{}');
         if (params.backfillRecent) {
           const { backfillRecentSignals } = require('./signals-score');
-          result = await backfillRecentSignals({ jobId, signal, limit: params.limit,
-            leaseLost: () => isStaleLeaseWriter(getDB(), jobId) });
+          result = await backfillRecentSignals({ jobId, signal, limit: params.limit });
           break;
         }
         const { scoreSignals } = require('./signals');
@@ -1051,50 +1180,39 @@ async function executeJob(jobId) {
         throw new Error(`Unknown job type: ${job.job_type}`);
     }
 
-    // If the job was cancelled mid-execution, the inner function may have thrown.
-    // We still want to mark it as cancelled instead of completed.
-    if (isJobCancelled(jobId)) {
-      console.log(`  ⛔ Job ${jobId} (${job.job_type}) cancelled by user.`);
-      return result;
-    }
-
-    const resultStageKey = job.job_type === JOB_TYPES.TRANSLATE_BACKFILL ? 'translate' : null;
-    const failure = stageFailure(result, resultStageKey);
-    const failed = result?.pipeline ? !result.completed : !!failure;
-    const commit = commitJobOutcome(jobId, claim.epoch, () =>
-      updateJobStatus(jobId, failed ? 'failed' : 'completed', result,
-        failed ? (result?.pipeline ? `Pipeline stages failed: ${result.failed_stages.join(', ')}` : failure) : null));
-    if (commit.reason === 'lease-stale') return staleLeaseResult(jobId, job.job_type, claim.epoch);
-    return result;
   } catch (err) {
-    const cancelled = isJobCancelled(jobId);
-    if (cancelled) {
-      console.log(`  ⛔ Job ${jobId} (${job.job_type}) cancelled: ${err.message}`);
-      return null;
-    }
+    if (isJobCancelled(jobId)) return null;
     console.error(`  ❌ Job ${jobId} (${job.job_type}) failed:`, err.message);
-    let failureResult = null;
-    if (job.job_type === JOB_TYPES.FULL_PIPELINE) {
-      const current = parseProgress(getJob(jobId)?.result)?.current_stage || 'fetch';
-      updatePipelineStage(jobId, current, 'failed', { error: err.message });
-      failureResult = pipelineResult(jobId, 'failed');
-      for (const stage of failureResult.stages) {
-        if (stage.status === 'pending') {
-          stage.status = 'skipped';
-          stage.detail = { reason: 'Pipeline aborted before this stage' };
-          stage.completed_at = failureResult.updated_at;
+    const commit = await publishOutcome(jobId, claim.epoch, () => {
+      let failureResult = null;
+      if (job.job_type === JOB_TYPES.FULL_PIPELINE) {
+        const current = parseProgress(getJob(jobId)?.result)?.current_stage || 'fetch';
+        updatePipelineStage(jobId, current, 'failed', { error: err.message });
+        failureResult = pipelineResult(jobId, 'failed');
+        for (const stage of failureResult.stages) {
+          if (stage.status === 'pending') {
+            stage.status = 'skipped';
+            stage.detail = { reason: 'Pipeline aborted before this stage' };
+            stage.completed_at = failureResult.updated_at;
+          }
         }
       }
-    }
-    const commit = commitJobOutcome(jobId, claim.epoch, () => updateJobStatus(jobId, 'failed', failureResult, err.message));
+      updateJobStatus(jobId, 'failed', failureResult, err.message);
+    });
     if (commit.reason === 'lease-stale') return staleLeaseResult(jobId, job.job_type, claim.epoch, err.message);
+    if (commit.reason === 'cancelled') return null;
     throw err;
-  } finally {
-    jobControllers.delete(jobId);
-    jobLeases.delete(jobId);
-    // D7: checkpoint once the run has fully ended, whatever the outcome.
-    if (WAL_CHECKPOINT_JOB_TYPES.has(job.job_type)) checkpointWALAfterJob(jobId, job.job_type);
   }
+
+  const resultStageKey = job.job_type === JOB_TYPES.TRANSLATE_BACKFILL ? 'translate' : null;
+  const failure = stageFailure(result, resultStageKey);
+  const failed = result?.pipeline ? !result.completed : !!failure;
+  const captured = { status: failed ? 'failed' : 'completed', result,
+    error: failed ? (result?.pipeline ? `Pipeline stages failed: ${result.failed_stages.join(', ')}` : failure) : null };
+  const commit = await publishOutcome(jobId, claim.epoch, () =>
+    updateJobStatus(jobId, captured.status, result, captured.error), captured);
+  if (commit.reason === 'lease-stale') return staleLeaseResult(jobId, job.job_type, claim.epoch);
+  return result;
 }
 
 /**
@@ -1114,25 +1232,23 @@ async function runJob(jobType, params = {}) {
     if (params.all) throw new Error('Unbounded translation backfill is disabled');
     params.batchSize = boundedJobCount(params.batchSize, 50, 500);
   }
-  const requested = requestedJob(jobType, params);
-  if (requested) return requested.id;
-  if (!params.allowConcurrent) {
-    const existing = getActiveSingletonJob(jobType);
-    if (existing?.id && params.requestId) throw new Error('Another bounded job is already active');
-    if (existing?.id) return existing.id;
+  const db = getDB();
+  if (!db) return null;
+  let admission;
+  try {
+    outcomeJournal(db)?.replay();
+    admission = writeTransaction(db, 'job.admit', () => admitJob(db, jobType, params));
+  } catch (error) {
+    if (/^SQLITE_(BUSY|LOCKED)/.test(error.code)) return null;
+    throw error;
   }
-
-  if (isJobIntakePaused()) return null;
-
-  const jobId = createJob(jobType, params);
-  if (!jobId) return null;
-
-  // Execute asynchronously — don't await
-  executeJob(jobId).catch(err => {
-    console.error(`Background job ${jobId} error:`, err.message);
-  });
-
-  return jobId;
+  if (!admission) return null;
+  if (admission.claim) {
+    runClaimedJob(admission.job, admission.claim).catch(err => {
+      console.error(`Background job ${admission.id} error:`, err.message);
+    });
+  }
+  return admission.id;
 }
 
 module.exports = {
@@ -1146,6 +1262,7 @@ module.exports = {
   cancelJob,
   getJobSignal,
   isJobCancelled,
+  isJobExecutionStopped,
   isJobIntakePaused,
   updateJobProgress,
 };

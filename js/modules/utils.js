@@ -21,6 +21,24 @@ export function timeAgo(dateStr) {
   return date.toLocaleDateString(getLanguage() === 'zh' ? 'zh-CN' : 'en-US');
 }
 
+// Accept only named, local destinations for the post-login return.
+export function loginDestination(next) {
+  if (next === 'appearance') return '/settings#appearanceSettings';
+  if (next === 'arxiv') return '/publishing/arxiv';
+  if (next === 'publishing') return '/publishing';
+  return '/';
+}
+
+export function safeHttpUrl(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export function extractDomain(url) {
   try {
     return new URL(url).hostname.replace(/^www\./, '');

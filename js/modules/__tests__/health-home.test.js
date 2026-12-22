@@ -82,7 +82,7 @@ describe('system health rendered output', () => {
     await refreshSystemHealth();
     const metrics = [...document.querySelectorAll('#systemHealthPanel .metric-stat')];
     expect(metrics.find(metric => metric.textContent.includes('Enriched')).textContent).toContain('>99.99%');
-    expect(metrics.find(metric => metric.textContent.includes('KG feature coverage')).textContent).toContain('100%');
+    expect(metrics.find(metric => metric.textContent.includes('KG features (all sources, deduplicated)')).textContent).toContain('100%');
   });
 });
 
@@ -111,7 +111,7 @@ describe('home real render and pagination', () => {
   it('falls back to latest stored date, labels archive and loaded sample separately', async () => {
     installHomeResponses();
     await renderHome({});
-    expect(fetchJSON).toHaveBeenCalledWith('/api/items?date=2026-08-01&limit=60');
+    expect(fetchJSON).toHaveBeenCalledWith('/api/items?date=2026-08-01&limit=60&offset=0&sort=source-balanced');
     expect(document.getElementById('homeFreshnessNotice').textContent).toContain('Archive / 2026-08-01');
     expect(document.getElementById('homeLoadedCount').textContent).toContain('1 loaded / 200 for this date');
     expect(document.getElementById('pageContent').textContent).toContain('Historic item 0');
@@ -125,7 +125,7 @@ describe('home real render and pagination', () => {
     installHomeResponses({ paginate: true });
     await renderHome({});
     await observerCallback([{ isIntersecting: true }]);
-    expect(fetchJSON).toHaveBeenCalledWith('/api/items?date=2026-08-01&offset=60&limit=40');
+    expect(fetchJSON).toHaveBeenCalledWith('/api/items?date=2026-08-01&limit=40&offset=60&sort=source-balanced');
     expect(document.querySelector('#section-Source .feed-list').children).toHaveLength(61);
     expect(document.getElementById('homeLoadedCount').textContent).toContain('61 loaded / 61 for this date');
     expect(observerDisconnect).toHaveBeenCalled();
@@ -135,7 +135,7 @@ describe('home real render and pagination', () => {
   it('keeps explicitly requested empty date and distinguishes empty from unknown', async () => {
     installHomeResponses();
     await renderHome({ date: '20260908' });
-    expect(fetchJSON).not.toHaveBeenCalledWith('/api/items?date=2026-08-01&limit=60');
+    expect(fetchJSON).not.toHaveBeenCalledWith('/api/items?date=2026-08-01&limit=60&offset=0&sort=source-balanced');
     expect(document.getElementById('homeFreshnessNotice').textContent).toBe('No items for this date.');
     installHomeResponses({ empty: true });
     await renderHome({});

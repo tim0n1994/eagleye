@@ -91,7 +91,11 @@ describe('durable full-pipeline outcomes', () => {
     expect(row.parsed).toMatchObject({ completed: true, outcome: 'completed', partial: false, failed_stages: [] });
     expect(row.parsed.stages.every(stage => stage.status === 'completed' && stage.completed_at)).toBe(true);
     expect(row.parsed.summary.digest).toEqual({ generated: true, id: 'digest-1' });
-    expect(mocks['./kg-worker'].runKGFullPipeline).toHaveBeenCalledWith(null);
+    // The pipeline hands the job lease context to the KG stage so a cancelled
+    // or recovered job stops before writing.
+    expect(mocks['./kg-worker'].runKGFullPipeline).toHaveBeenCalledWith(null, expect.objectContaining({
+      jobId: row.id, isCancelled: expect.any(Function),
+    }));
     expect(calls).toEqual(['fetch', 'enrich', 'translate', 'topic_graph', 'kg_worker', 'entity_momentum', 'source_profiles', 'rescore', 'digest', 'hierarchy']);
     expect(mocks['./signals'].scoreSignals).toHaveBeenCalledTimes(1);
   });

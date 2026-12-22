@@ -9,7 +9,7 @@ const { generateDailyDigest, enrichItems } = require('../services/llm');
 const { getDB } = require('../db/connection');
 const { getJob, getRecentJobs, runJob, cancelJob, JOB_TYPES } = require('../services/jobs');
 const { translateItems } = require('../services/translate');
-const { sendJSON, sendError } = require('./_shared');
+const { sendJSON, sendJobReceipt, sendError } = require('./_shared');
 const { requireAdminPost: requireMutation, positiveInteger: boundedInteger } = require('./_validation');
 const { normalizeDigestDate, todayDigestDate } = require('../services/date-contract');
 
@@ -24,7 +24,7 @@ function register(routes) {
   routes['/api/sync'] = async (req, res, _parsed) => {
     if (requireMutation(req, res)) return;
     const jobId = await runJob(JOB_TYPES.FETCH_ALL, {});
-    sendJSON(res, 200, { status: 'queued', job_id: jobId, message: 'Sync queued' });
+    sendJobReceipt(res, jobId, { status: 'queued', message: 'Sync queued' });
   };
 
   // --- Enrich API: Trigger AI summary enrichment ---
@@ -43,9 +43,8 @@ function register(routes) {
 
     if (background) {
       const jobId = await runJob(JOB_TYPES.ENRICH_ITEMS, { batchSize, priorityOnly, resetAttempts, ...(requestId ? { requestId } : {}) });
-      sendJSON(res, 200, {
+      sendJobReceipt(res, jobId, {
         status: 'ok',
-        job_id: jobId,
         message: `Priority enrichment queued (batch: ${batchSize}${priorityOnly ? ', priority sources only' : ''}${resetAttempts ? ', reset attempts' : ''})`,
       });
     } else {
@@ -72,7 +71,7 @@ function register(routes) {
 
     if (background) {
       const jobId = await runJob(JOB_TYPES.BUILD_DIGEST, { date });
-      sendJSON(res, 200, { status: 'ok', job_id: jobId, message: `Digest build queued for ${date}` });
+      sendJobReceipt(res, jobId, { status: 'ok', message: `Digest build queued for ${date}` });
     } else {
       try {
         const digest = await generateDailyDigest(date);
@@ -91,7 +90,7 @@ function register(routes) {
     if (enrichBatchSize === null) return sendError(res, 400, 'batch must be an integer between 1 and 1600');
     try {
       const jobId = await runJob(JOB_TYPES.FULL_PIPELINE, { enrichBatchSize });
-      sendJSON(res, 200, { status: 'ok', job_id: jobId, message: 'Full pipeline started' });
+      sendJobReceipt(res, jobId, { status: 'ok', message: 'Full pipeline started' });
     } catch (err) {
       sendError(res, 500, `Pipeline failed: ${err.message}`);
     }
@@ -154,9 +153,8 @@ function register(routes) {
       const translatedRow = db.prepare(`
         SELECT COUNT(*) as c FROM information_items WHERE title_zh IS NOT NULL AND title_zh != ''
       `).get();
-      return sendJSON(res, 200, {
+      return sendJobReceipt(res, jobId, {
         status: 'queued',
-        job_id: jobId,
         message: `Backfill queued (${sourceSlug || 'all-sources'}, ${all ? 'all pending' : `batch: ${batchSize}`}, force: ${force}). Cancel via POST /api/jobs/${jobId}/cancel.`,
         total_translated: translatedRow.c,
         batch_size: all ? 'all' : batchSize,
@@ -261,7 +259,7 @@ function register(routes) {
 
     try {
       const jobId = await runJob(JOB_TYPES.FETCH_SOURCE, { slug, date: date.replace(/-/g, ''), limit });
-      sendJSON(res, 200, { status: 'ok', job_id: jobId, message: `Fetch queued for ${slug}` });
+      sendJobReceipt(res, jobId, { status: 'ok', message: `Fetch queued for ${slug}` });
     } catch (err) {
       sendError(res, 500, `Failed to queue fetch: ${err.message}`);
     }

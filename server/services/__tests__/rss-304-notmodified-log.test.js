@@ -28,7 +28,6 @@
  * 脚本化 fetch（rss.js:311 useNative 走原生 fetch 才能看见 304 状态），零真实网络。
  */
 
-const { collectionControlFor, installCollectionState } = require('./helpers/collection-fixture.cjs');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -65,7 +64,7 @@ function scriptedFetch(steps) {
   return { fn, calls };
 }
 
-/* ---------- 内存库：001（sources 含 techmeme feed_url）+ 028（user_data） ---------- */
+/* 只在内存库执行本组测试需要的迁移。 */
 function freshDB({ onlyTechmeme = false } = {}) {
   const db = new Database(':memory:');
   const migration = (name) => fs.readFileSync(path.resolve(__dirname, '../../migrations', name), 'utf8');
@@ -73,15 +72,15 @@ function freshDB({ onlyTechmeme = false } = {}) {
   db.exec(migration('019_seen_items.sql')); // 028 搬迁语句引用 seen_items
   db.exec(migration('026_users.sql')); // 028 搬迁子查询引用 users 表
   db.exec(migration('028_user_scoped_data.sql'));
+  db.exec(migration('033_item_time_contract.sql'));
   db.exec(migration('037_source_health.sql'));
-  installCollectionState(db);
+  db.exec(migration('055_collection_state.sql'));
   if (onlyTechmeme) db.prepare('UPDATE sources SET is_active = 0 WHERE slug != ?').run(SLUG);
   return db;
 }
 
 /* ---------- vm harness：console 捕获（log|info|debug|warn → logs，error → errors） ---------- */
 function harness(db, fetchImpl) {
-  const control = collectionControlFor(db);
   const cache = new Map();
   const logs = [];
   const errors = [];
@@ -118,10 +117,14 @@ function harness(db, fetchImpl) {
       performance,
       process: { env: {}, hrtime: process.hrtime, nextTick: process.nextTick }, // RSS_CONDITIONAL 默认 ON
       require(name) {
-        if (name === '../services/collection-control') return control;
-        if (name === '../services/specialist-sources') return require('../specialist-sources');
-        if (name === '../db/connection') return { getDB: () => db };
+        if (name === '../db/connection') {
+          return { getDB: () => db, writeTransaction: require('../../db/connection').writeTransaction };
+        }
         if (name === '../services/utils') return utils;
+        if (name === '../services/specialist-sources') return require('../specialist-sources');
+        if (name === '../services/collection-control') return load('services/collection-control.js');
+        if (name === 'node:crypto') return require(name); // 准入闸的请求 ID（真实叶子模块）
+        if (name === 'node:timers/promises') return require(name);
         if (name === '../services/date-contract') return require('../date-contract');
         if (name === '../services/secret-redaction') return require('../secret-redaction'); // 案2: rss writeCondState 写库前脱敏（真实模块，纯叶子）
         if (name === '../services/x-following-config') return { readBlocklist: () => new Set(), isBlocked: () => false };
@@ -206,6 +209,28 @@ describe('R2 观测性 B：RSS 304 短路 → 「↻ 304 <feed-url>」日志 + e
     expect(run2Logs.some(is304Line),
       `B2：304 短路必须打「↻ 304 ${FEED_URL}」日志行（当前 rss.js:331-337 静默返回）；二抓非 error 级捕获 ${JSON.stringify(run2Logs)}`)
       .toBe(true);
+  });
+
+  it('retries the complete feed after a limited sample and commits the ETag only after storage', async () => {
+    db = freshDB();
+    const feed = EMPTY_RSS.replace('</channel>', [1, 2].map(n =>
+      '<item><title>Story ' + n + '</title><link>https://example.com/' + n + '</link>' +
+      '<pubDate>Tue, 31 Mar 2026 00:00:00 GMT</pubDate></item>'
+    ).join('') + '</channel>');
+    const ok = { status: 200, headers: { etag: ETAG }, body: feed };
+    const t = scriptedFetch([ok, ok, { status: 304, headers: { etag: ETAG } }]);
+    const { registry } = harness(db, t.fn);
+    const sample = await registry.fetchSource(SLUG, DIGEST, { limit: 1 });
+    expect(sample.inserted).toBe(1);
+    const full = await registry.fetchSource(SLUG, DIGEST, { returnDetails: true });
+    expect(t.calls[1].headers['If-None-Match']).toBeUndefined();
+    expect(full.fetched).toBe(2);
+    expect(full.inserted).toBe(1);
+    expect(db.prepare('SELECT canonical_url FROM information_items ORDER BY canonical_url').pluck().all())
+      .toEqual(['https://example.com/1', 'https://example.com/2']);
+    const last = await registry.fetchSource(SLUG, DIGEST, { returnDetails: true });
+    expect(t.calls[2].headers['If-None-Match']).toBe(ETAG);
+    expect(last.notModified).toBe(1);
   });
 
   it('B3 fetchAllSources summary 行：techmeme 304 轮携带 notModified=1，items=0 且不 ERRORED', async () => {

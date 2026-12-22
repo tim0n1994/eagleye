@@ -2,14 +2,14 @@
 /** Drain the transactional outbox in a bounded, idempotent batch. */
 'use strict';
 
-const Database = require('better-sqlite3');
+require('dotenv').config({ quiet: true });
+const { openWriter } = require('../server/db/connection');
 const { getDBPath } = require('../server/config');
 const { drainIndexOutbox } = require('../server/services/outbox-consumer');
 
 const limit = Number.parseInt(process.env.EAGLEYE_OUTBOX_DRAIN_LIMIT || '5000', 10);
 const maxAttempts = Number.parseInt(process.env.EAGLEYE_OUTBOX_MAX_ATTEMPTS || '5', 10);
-const db = new Database(getDBPath());
-db.pragma('busy_timeout = 30000');
+const db = openWriter(getDBPath());
 
 drainIndexOutbox(db, { limit, maxAttempts })
   .then(result => {

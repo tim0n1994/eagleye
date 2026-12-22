@@ -1,9 +1,8 @@
 'use strict';
 const { workerData } = require('node:worker_threads');
-const Database = require('better-sqlite3');
+const { openWriter } = require('../db/connection');
 const { drainBatch } = require('./intelligence-index');
-const db = new Database(workerData.dbPath, { timeout: 2000 });
-db.pragma('foreign_keys = ON');
+const db = openWriter(workerData.dbPath);
 function tick() {
   let count = 0;
   try { count = drainBatch(db, 200); }

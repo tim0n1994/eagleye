@@ -33,6 +33,7 @@
  *         readSalon9Count      () => number | null | throws  (default: unreadable)
  *         readBacklogFeatures  () => number  (read-only backlog_features count)
  *         readBacklogTopics    () => number  (read-only topic-consumable backlog)
+ *         readBacklogEmbeddings () => number  (read-only embedding backlog)
  *         loadavgPath          string  (/proc/loadavg-shaped file; load1 = 1st field)
  *         readPreviousLoad1    () => number | null  (previous fire's persisted load1;
  *                              each 2h fire is a fresh oneshot process, so the
@@ -60,8 +61,9 @@
  *         - release() exactly once in a finally path, even when a stage
  *           throws (the error still propagates; remaining stages are not
  *           started).
- *         - resolves { mode, caps, load1, backlogFeatures, backlogTopics, events, extract,
- *           embed, topics } (sampled inputs + stage results).
+ *         - resolves { mode, caps, load1, backlogFeatures, backlogTopics,
+ *           backlogEmbeddings, events, extract, embed, topics } (sampled
+ *           inputs + stage results).
  */
 
 import fs from 'node:fs';
@@ -108,6 +110,7 @@ function drainHarness(overrides = {}) {
     readSalon9Count: vi.fn(() => 0),
     readBacklogFeatures: vi.fn(() => 0), // no backlog → never catch-up unless a case says so
     readBacklogTopics: vi.fn(() => 0),
+    readBacklogEmbeddings: vi.fn(() => 0),
     loadavgPath: quietLoadavg,
     idleWindow: false,
     acquireLock: vi.fn(async () => { calls.push('lock'); return release; }),
@@ -201,6 +204,7 @@ const implemented = fs.existsSync(DRAINER_PATH);
       load1: 0.5, // the sampled inputs ride along so the stored job result explains its mode
       backlogFeatures: 0,
       backlogTopics: 0,
+      backlogEmbeddings: 0,
       events: [],
       extract: 'extract-result',
       embed: 'embed-result',
