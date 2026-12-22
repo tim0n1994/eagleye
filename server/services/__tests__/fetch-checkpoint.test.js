@@ -58,7 +58,6 @@ describe('fetchAllSources restart checkpoint integration', () => {
     // source slugs used by duplicate connector classes (RSS, Arxiv, AppStore).
     let rssCount = 0;
     let arxivCount = 0;
-    let appStoreCount = 0;
     const connectorModule = new Proxy({}, {
       get: (_target, prop) => {
         if (prop === '__esModule') return false;

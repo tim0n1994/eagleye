@@ -1,5 +1,5 @@
 // @vitest-environment node
-/* global describe, it, expect, beforeEach, afterEach, vi */
+/* global describe, it, expect, beforeEach, afterEach */
 
 /**
  * D2 日期契约（时间窗判新）— connector 过滤行为测试（RED 先行）。

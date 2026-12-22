@@ -7,7 +7,7 @@
   "description": "Evidence-linked intelligence collection, enrichment, knowledge graph, and briefing pipeline.",
   "main": "server.js",
   "scripts": {
-    "lint": "eslint . --ignore-pattern 'kg-worker/**' --ignore-pattern '_*.js'",
+    "lint": "eslint . --max-warnings=0 --ignore-pattern 'kg-worker/**' --ignore-pattern '_*.js'",
     "knip": "knip --exclude exports,nsExports,types,enumMembers",
     "test": "vitest run",
     "test:pipeline": "node --test server/services/__tests__/*.test.cjs mcp/__tests__/*.test.cjs && python3 -B -m unittest discover -s server/services/__tests__ -p 'test_*.py' -v",

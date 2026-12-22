@@ -411,7 +411,7 @@ export function renderItemMiniCard(item) {
 // Trust badge for source quality (Phase 3.A): surfaces source_profiles.source_type
 // so readers can weigh "is this hype?" against the source's noise profile.
 // early_signal/originator → green; noisy → red (down-weighted); amplifier → muted.
-export function trustBadge(sourceType, noiseRate) {
+export function trustBadge(sourceType, noiseRate = null) {
   const type = sourceType || 'amplifier';
   const labels = {
     early_signal: { label: t('trust.early_signal'), cls: 'trust-early' },
@@ -423,7 +423,7 @@ export function trustBadge(sourceType, noiseRate) {
   const noiseTag = type === 'noisy' && typeof noiseRate === 'number'
     ? ` ${(noiseRate * 100).toFixed(0)}%`
     : '';
-  return ` <span class="source-trust ${info.cls}" title="${escapeAttr(t('trust.quality', { type: info.label }))}${noiseRate != null ? ` (${escapeAttr(t('trust.noise', { n: formatNumber(noiseRate, { style: 'percent' }) }))})` : ''}">${info.label}${noiseTag}</span>`;
+  return ` <span class="source-trust ${info.cls}" title="${escapeAttr(t('trust.quality', { type: info.label }))}${noiseRate !== null ? ` (${escapeAttr(t('trust.noise', { n: formatNumber(noiseRate, { style: 'percent' }) }))})` : ''}">${info.label}${noiseTag}</span>`;
 }
 
 // ─── For You (personal feed: alpha × relevance, unseen-first) ───

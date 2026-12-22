@@ -81,15 +81,17 @@ function drainBatch(db, limit = 200) {
         const max = new Date(Date.parse(time)+3*86400000).toISOString();
         const seen = new Set();
         let best = 0;
-        for (const key of f.blocks) for (const candidate of candidates.all(key,min,max)) {
-          if (seen.has(candidate.id)) continue;
-          seen.add(candidate.id);
-          if (candidate.numbers !== f.numbers) continue;
-          const other = new Set(JSON.parse(candidate.tokens));
-          const overlap = f.tokens.filter(t => other.has(t)).length;
-          const score = overlap/(f.tokens.length+other.size-overlap);
-          if (score >= 0.95 && overlap >= 6 && score > best) {
-            event = candidate; best = score; reason = 'title_similarity'; confidence = score;
+        for (const key of f.blocks) {
+          for (const candidate of candidates.all(key,min,max)) {
+            if (seen.has(candidate.id)) continue;
+            seen.add(candidate.id);
+            if (candidate.numbers !== f.numbers) continue;
+            const other = new Set(JSON.parse(candidate.tokens));
+            const overlap = f.tokens.filter(t => other.has(t)).length;
+            const score = overlap/(f.tokens.length+other.size-overlap);
+            if (score >= 0.95 && overlap >= 6 && score > best) {
+              event = candidate; best = score; reason = 'title_similarity'; confidence = score;
+            }
           }
         }
       }

@@ -86,7 +86,8 @@ export async function renderEntityTrajectory(params) {
     const { entity, series, stats } = seriesData;
     const items = detailData?.items || [];
     const name = entity.canonical_name || slug;
-    const growthPct = stats.growth_rate != null ? Math.round(stats.growth_rate * 100) : null;
+    const growthRate = stats.growth_rate ?? null;
+    const growthPct = growthRate === null ? null : Math.round(growthRate * 100);
     const spark = trajectorySparkline(series);
     // Is this entity already in the watchlist? (controls subscribe button state)
     const watched = (wlData?.subs || []).some(s => s.kind === 'entity' && s.value === slug);
@@ -115,7 +116,7 @@ export async function renderEntityTrajectory(params) {
         <div class="metrics-stat-grid">
           ${stat(t('trajectory.mentions_30d'), formatNumber(stats.total_30d || 0))}
           ${stat(t('trajectory.mentions_7d'), formatNumber(stats.count_7d || 0))}
-          ${stat(t('industry.wow'), growthPct != null ? (growthPct >= 0 ? '+' : '') + growthPct + '%' : '—', (growthPct || 0) > 0)}
+          ${stat(t('industry.wow'), growthPct !== null ? (growthPct >= 0 ? '+' : '') + growthPct + '%' : '—', (growthPct || 0) > 0)}
           ${stat(t('trajectory.burst_days'), stats.burst_days || 0, (stats.burst_days || 0) > 0)}
         </div>
 

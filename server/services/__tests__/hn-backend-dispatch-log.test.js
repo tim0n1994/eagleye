@@ -123,8 +123,7 @@ function buildHarness(db, env, respond) {
       options.signal.throwIfAborted();
     }
     calls.push(String(url));
-    const body = respond(String(url));
-    return body == null ? '{}' : body;
+    return respond(String(url)) ?? '{}';
   };
   const serverRoot = path.resolve(__dirname, '../..');
   const cache = new Map();

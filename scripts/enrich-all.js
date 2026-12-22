@@ -27,7 +27,7 @@ async function runMassEnrichment() {
 
   let run = 0;
   let totalEnriched = 0;
-  let startTime = Date.now();
+  const startTime = Date.now();
   
   while (run < MAX_BATCHES) {
     // Check how many remain un-enriched

@@ -29,7 +29,7 @@ export async function renderDigest(_params) {
       if (coverageData.coverage) {
         dateCoverage = coverageData.coverage;
       }
-    } catch (_e) { /* ignore coverage fetch errors */ }
+    } catch { /* ignore coverage fetch errors */ }
 
     const dates = [];
     for (let i = 0; i < 30; i++) {
