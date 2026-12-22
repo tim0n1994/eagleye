@@ -57,4 +57,4 @@ node scripts/arxiv-editorial.js pack --dir /path/to/editions/YYYY-MM-DD/成稿 -
 
 生产定时稿的每次生成与重试都请求开启思考，申请 32,000 个输出 token，网关请求超时为 530 秒，客户端为 550 秒。日志中 `reasoning` 为 `observed` 表示回复携带思考内容或上游报告了正数推理 token。值为 `unreported` 表示该次响应缺少可确认思考的证据。
 
-沿用 [Cheerio](https://github.com/cheeriojs/cheerio) 抽取 HTML，[Poppler](https://poppler.freedesktop.org/) 读取 PDF，[twitter-text](https://github.com/twitter/twitter-text) 验证标准 X 帖计权长度，[resvg-js](https://github.com/thx/resvg-js) 和 [JSZip](https://github.com/Stuk/jszip) 绘制并打包，已有生产站的创作工作区和账号数据由原服务管理。
+沿用 [htmlparser2](https://github.com/fb55/htmlparser2) 与 [css-select](https://github.com/fb55/css-select) 在大小、节点数和嵌套深度上限内抽取 HTML，[Poppler](https://poppler.freedesktop.org/) 读取 PDF，[twitter-text](https://github.com/twitter/twitter-text) 验证标准 X 帖计权长度，[resvg-js](https://github.com/thx/resvg-js) 和 [JSZip](https://github.com/Stuk/jszip) 绘制并打包，已有生产站的创作工作区和账号数据由原服务管理。

@@ -38,8 +38,8 @@
 
 - 写作规则：仓库内固定快照的 `op7418/Humanizer-zh`，以及 `shir-danishyar/humanize` 的文风校准方法。许可与来源在 `vendor/publishing/`，各文件的上游 Git blob SHA 记录在 `manifest.json`。
 - 文案模型：默认沿用 Eagleye 的 LLM provider/pool。可用 `EAGLEYE_PUBLISHING_TEXT_MODEL` 为创作指定现有网关的文本模型，沿用 `LLM_*` / `OPENAI_*` 的基址与密钥。
-- 公众号排版：`markdown-it`、`sanitize-html`、`juice`。
-- 图片处理：`sharp` 识别、旋转、缩放并重新编码上传和导入图片；`cheerio` 从所选原文提取候选图片；`ipaddr.js` 用于公网地址校验。原文不能公开读取或没有图片时显示说明，可以改用上传或生成。
+- 公众号排版：`markdown-it`、`sanitize-html`、`@css-inline/css-inline`。
+- 图片处理：`sharp` 识别、旋转、缩放并重新编码上传和导入图片；`htmlparser2` + `css-select`（经 `server/services/html.js`，带大小、节点数和嵌套深度上限）从所选原文提取候选图片；`ipaddr.js` 用于公网地址校验。原文不能公开读取或没有图片时显示说明，可以改用上传或生成。
 - AI 插图：复用现有网关的 OpenAI 兼容 Images API。设置 `EAGLEYE_PUBLISHING_IMAGE_MODEL` 为网关实际支持的图像模型；基址和密钥默认沿用 `LLM_*` / `OPENAI_*`，也可通过 `EAGLEYE_PUBLISHING_IMAGE_BASE_URL`、`EAGLEYE_PUBLISHING_IMAGE_API_KEY` 单独配置。凭据只保留在服务端，未配置时上传与原文图片仍可用。
 - 小红书图卡：`@resvg/resvg-js` 将图片和文字共同排版生成 PNG，`jszip` 打包。AI 插图有明确标识，原文图片保留来源，配图不作为事实证据。
 - 中文字体与主题细节见 [组件说明](personal-publishing-components.md)。

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const { execFile } = require('node:child_process');
-const cheerio = require('cheerio');
+const { load } = require('./html');
 const { XMLParser } = require('fast-xml-parser');
 const { fetchPublic } = require('./publishing-media');
 const policies = require('./bloomtaxon-policy-sources');
@@ -108,7 +108,7 @@ function indexEntries(response, source) {
   if (source.feed || /(?:rss|atom|xml)/i.test(response.contentType || '') && !/html/i.test(response.contentType)) {
     return feedEntries(body, source, response.url);
   }
-  return htmlLinks(cheerio.load(body), source.links || 'main a[href], article a[href]', source, response.url);
+  return htmlLinks(load(body), source.links || 'main a[href], article a[href]', source, response.url);
 }
 
 function htmlLinks($, selector, source, base, attachments = false) {
@@ -229,7 +229,7 @@ async function findCandidates(topic, previous, env, get, currentDay, checkBefore
 
 function extractArticle(response, source) {
   if (!/html/i.test(response.contentType || '')) throw new Error('unreadable_article');
-  const $ = cheerio.load(response.buffer.toString('utf8'));
+  const $ = load(response.buffer.toString('utf8'));
   const meta = key => $('meta').filter((_, node) => ($(node).attr('name') || $(node).attr('property') || '').toLowerCase() === key)
     .first().attr('content');
   const title = normalize(meta('articletitle') || $(source.titleSelector || 'h1').first().text() || meta('og:title'), 240);

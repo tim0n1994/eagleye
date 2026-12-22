@@ -85,7 +85,8 @@ function buildHarness(db, respond, environment = {}) {
             if (name === '../db/user-data') return { getValue: () => ({}), setValue: () => {} }; // humanoid endpoint backoff: hermetic stub, never the real user_data DB
             if (name === '../services/x-following-config') return { readBlocklist: () => new Set(), isBlocked: () => false };
             if (name === '../services/outbox') return { registerEvent() {} };
-            if (name === 'cheerio' || name === 'fast-xml-parser') return require(name);
+            if (name === 'fast-xml-parser') return require(name);
+            if (name === '../services/html') return require('../html');
             if (name === './base') return load('connectors/base.js');
             if (name === './hn') return load('connectors/hn.js');
             if (name === './lobsters') return load('connectors/lobsters.js');

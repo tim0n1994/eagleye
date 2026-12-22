@@ -94,7 +94,7 @@ Eagleye 不能只是 RSS 阅读器。它应该是“原始信号 + AI 理解 + �
 - ORM：Drizzle ORM
 - 后台任务：Inngest 或 Trigger.dev；本地开发可先用 `tsx scripts/jobs/*.ts`
 - 队列：Postgres job table 起步，后续可换 Redis/BullMQ
-- 抓取：RSS Parser、Cheerio、Playwright、官方 API
+- 抓取：RSS Parser、htmlparser2 + css-select（带大小、节点数和嵌套深度上限）、Playwright、官方 API
 - LLM：统一 `LLMProvider` 抽象，支持 OpenAI/Gemini/Claude 任一 provider
 - Embedding：统一 `EmbeddingProvider` 抽象，写入 pgvector
 - 图谱：Postgres 边表 + pgvector 混合；前端用 Sigma.js 或 Cytoscape.js 渲染知识图谱

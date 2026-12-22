@@ -4,8 +4,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const MarkdownIt = require('markdown-it');
 const sanitizeHtml = require('sanitize-html');
-const juiceModule = require('juice');
-const juice = juiceModule.default || juiceModule;
+const { inline: inlineCss } = require('@css-inline/css-inline');
 const { renderAsync } = require('@resvg/resvg-js');
 const JSZip = require('jszip');
 
@@ -293,8 +292,8 @@ async function renderWechat(draft, linkedImages) {
     table{width:100%;border-collapse:collapse;font-size:14px;}th,td{border:1px solid #d8d3cb;padding:8px;text-align:left;}hr{border:0;border-top:1px solid #d8d3cb;margin:28px 0;}
     .sources{border-top:1px solid #d8d3cb;margin-top:34px;padding-top:10px;font-size:12px;color:#70695e;}.sources h2{font-size:15px;}.sources li{margin:8px 0;}`;
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(draft.wechat.title)}</title><style>${css}</style></head><body><section class="article"><h1>${escape(draft.wechat.title)}</h1>${body}${figureNote}${sourceList(draft)}</section></body></html>`;
-  // juice() only inlines the supplied CSS; juiceResources() would fetch URLs.
-  return juice(html, { removeStyleTags: true, preserveMediaQueries: false, preserveFontFaces: false, applyWidthAttributes: false, applyHeightAttributes: false });
+  // Only the <style> above is inlined; link tags stay as written and are never fetched.
+  return inlineCss(html, { styleTags: 'inline', keepUninlinedCss: 'none' });
 }
 
 function fontConfiguration() {

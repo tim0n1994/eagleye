@@ -40,7 +40,7 @@ async function materials(owner, body) {
     }
     return { platform, title: note.title, text: xiaohongshuCaption(note), images };
   }
-  const { load } = require('cheerio');
+  const { load } = require('./html');
   const placements = draft.wechat.images || [];
   const ids = [...new Set(placements.map(item => item.image_id))];
   if (!ids.length) throw fail(422, '请为公众号正文选图并保存。');

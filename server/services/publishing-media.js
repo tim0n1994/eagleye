@@ -17,7 +17,7 @@ const http = require('node:http');
 const https = require('node:https');
 const ipaddr = require('ipaddr.js');
 const sharp = require('sharp');
-const cheerio = require('cheerio');
+const { load } = require('./html');
 const { getDB } = require('../db/connection');
 
 const MAX_IMAGES_PER_DRAFT = 12;
@@ -616,7 +616,7 @@ async function listImageCandidates(userId, draftId) {
         timeoutMs: Math.min(CANDIDATE_PAGE_TIMEOUT_MS, remaining),
         accept: 'text/html,application/xhtml+xml',
       });
-      const document = cheerio.load(page.buffer.toString('utf8'));
+      const document = load(page.buffer.toString('utf8'));
       const selectors = [
         "meta[property='og:image']",
         "meta[name='twitter:image']",

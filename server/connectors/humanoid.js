@@ -12,6 +12,7 @@ const { BaseConnector, classifyFetchError } = require('./base');
 const { fetchURL, currentFetchDeadline } = require('../services/utils');
 const userData = require('../db/user-data');
 const { isWithinFetchWindow, compactDigestDate, todayDigestDate } = require('../services/date-contract');
+const { load, MAX_BYTES } = require('../services/html');
 
 // Known RSS/news sources for humanoid robotics companies
 const TESLA_BLOG = 'https://www.tesla.cn/blog';
@@ -40,7 +41,7 @@ const HUMAN_FEEDS = [
 // Tesla puts the heading and publication day next to a generic “继续阅读”
 // link. Its blog mixes English and Chinese posts, including non-robotics news.
 function teslaTeasers(html) {
-  const $ = require('cheerio').load(html);
+  const $ = load(html);
   const posts = new Map();
   function add(href, title, summary, date) {
     if (typeof href !== 'string' || !href || !title) return;
@@ -72,7 +73,7 @@ function teslaTeasers(html) {
     if (data?.engine !== 'blog_posts' || !Array.isArray(data.items)) return;
     for (const post of data.items) {
       if (typeof post?.heading !== 'string' || typeof post.published_date !== 'string') continue;
-      const summary = typeof post.summary === 'string' ? $('<div>').html(post.summary).text().trim() : '';
+      const summary = typeof post.summary === 'string' ? load(post.summary).text().trim() : '';
       add(post.url, post.heading.trim(), summary, post.published_date);
     }
   });
@@ -171,7 +172,7 @@ class HumanoidConnector extends BaseConnector {
       }
       stats.requested = (stats.requested || 0) + 1;
       try {
-        const body = await fetchURL(source.url, { signal, gzip: source.gzip });
+        const body = await fetchURL(source.url, { signal, gzip: source.gzip, maxBytes: MAX_BYTES });
         const parsed = source.type === 'json'
           ? this._parseFourier(body, dateStr)
           : this._scrapePage(body, dateStr, source.name, source.url, source.articlePath);
@@ -198,7 +199,7 @@ class HumanoidConnector extends BaseConnector {
       let link;
       try { link = new URL(article.alternate?.[0]?.href); } catch { continue; }
       if (link.origin !== origin || link.username || link.password || link.pathname === '/') continue;
-      const summary = require('cheerio').load(article.summary?.content || '');
+      const summary = load(article.summary?.content || '');
       items.push({
         ...this.normalize({
           title: article.title.trim(), url: link.href,
