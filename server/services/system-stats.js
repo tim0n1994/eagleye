@@ -34,23 +34,28 @@ function getSystemStats(db, { now = new Date(), dbPath = getDBPath() } = {}) {
     WHERE i.duplicate_of IS NULL
   `).get();
   stats.translation_backlog = countPendingTranslations(db);
+  // Each EXISTS probe walks a covering index only. information_items.id is
+  // unique, so counting live items with a matching row equals COUNT(DISTINCT)
+  // over the joined rows without a temporary B-tree per count.
   Object.assign(stats, db.prepare(`SELECT
     (SELECT COUNT(*) FROM ai_summaries) AS summary_rows,
-    (SELECT COUNT(DISTINCT ss.item_id) FROM signal_scores ss JOIN information_items i ON i.id = ss.item_id WHERE i.duplicate_of IS NULL) AS scored,
-    (SELECT COUNT(DISTINCT ss.item_id) FROM signal_scores ss JOIN information_items i ON i.id = ss.item_id WHERE i.duplicate_of IS NULL AND ss.signal_type = 'uncategorized') AS uncategorized,
+    (SELECT COUNT(*) FROM information_items i WHERE i.duplicate_of IS NULL AND EXISTS (SELECT 1 FROM signal_scores ss WHERE ss.item_id = i.id)) AS scored,
+    (SELECT COUNT(DISTINCT ss.item_id) FROM signal_scores ss WHERE ss.signal_type = 'uncategorized' AND EXISTS (SELECT 1 FROM information_items i WHERE i.id = ss.item_id AND i.duplicate_of IS NULL)) AS uncategorized,
     (SELECT COUNT(*) FROM research_reports WHERE status = 'completed') AS research_reports,
     (SELECT COUNT(*) FROM saved_items) AS saved_items,
     (SELECT COUNT(*) FROM seen_items) AS seen_items,
     (SELECT COUNT(*) FROM canonical_entities) AS entities,
     (SELECT COUNT(*) FROM dynamic_topics) AS dynamic_topics,
-    (SELECT COUNT(DISTINCT f.item_id) FROM item_features f JOIN information_items i ON i.id = f.item_id WHERE i.duplicate_of IS NULL) AS kg_features,
-    (SELECT COUNT(DISTINCT v.item_id) FROM item_vectors v JOIN information_items i ON i.id = v.item_id WHERE i.duplicate_of IS NULL) AS vector_items
+    (SELECT COUNT(*) FROM information_items i WHERE i.duplicate_of IS NULL AND EXISTS (SELECT 1 FROM item_features f WHERE f.item_id = i.id)) AS kg_features,
+    (SELECT COUNT(*) FROM information_items i WHERE i.duplicate_of IS NULL AND EXISTS (SELECT 1 FROM item_vectors v WHERE v.item_id = i.id)) AS vector_items
   `).get());
   stats.enrichment_success = stats.summaries;
   stats.enrichment_exhausted = stats.poisoned_items;
   stats.enrichment_coverage = stats.total_items ? stats.summaries / stats.total_items : null;
   stats.kg_feature_coverage = stats.total_items ? stats.kg_features / stats.total_items : null;
-  stats.vector_models = db.prepare(`SELECT v.vector_type, v.model_name, COUNT(DISTINCT v.item_id) AS items
+  // item_vectors is keyed by (item_id, vector_type, model_name), so each item
+  // appears once per group and COUNT(*) needs no DISTINCT pass.
+  stats.vector_models = db.prepare(`SELECT v.vector_type, v.model_name, COUNT(*) AS items
     FROM item_vectors v JOIN information_items i ON i.id = v.item_id
     WHERE i.duplicate_of IS NULL
     GROUP BY v.vector_type, v.model_name ORDER BY items DESC, v.model_name`).all().map(row => ({

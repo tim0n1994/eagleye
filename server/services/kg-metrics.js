@@ -28,10 +28,14 @@ function readWorkloadFile() {
   }
 }
 
-// The caller supplies a single read snapshot for all sections.
-function getKGMetrics(db) {
+// Row counts and per-source coverage walk million-row indexes and only move
+// with the two-hourly drainer. Each worker process reuses them for a while.
+const SLOW_SECTIONS_TTL_MS = 10 * 60000;
+let slowSections = { db: null, at: 0, tables: null, coverage: null };
+
+function readCoverage(db) {
   const coverageSQL = fs.readFileSync(path.join(sqlDir, 'kg-coverage.sql'), 'utf8');
-  const coverage = db.prepare(coverageSQL).all().map(row => {
+  return db.prepare(coverageSQL).all().map(row => {
     const pct = value => row.items ? Math.round(value / row.items * 1000) / 10 : 0;
     return {
       ...row,
@@ -42,12 +46,23 @@ function getKGMetrics(db) {
       vector_coverage_pct: pct(row.with_vectors),
     };
   });
+}
+
+function countTables(db) {
   const tables = {};
   for (const table of [
     'information_items', 'topic_taxonomy', 'dynamic_topics', 'item_features', 'kg_tags',
     'item_tag_assignments', 'entity_mentions', 'canonical_entities', 'item_topic_assignments',
     'item_vectors', 'kg_edges',
   ]) tables[table] = db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c;
+  return tables;
+}
+
+// Recent runs, vector models and workload share the caller's read snapshot.
+function getKGMetrics(db, { now = Date.now(), slowTtlMs = SLOW_SECTIONS_TTL_MS } = {}) {
+  if (slowSections.db !== db.name || now - slowSections.at >= slowTtlMs) {
+    slowSections = { db: db.name, at: now, tables: countTables(db), coverage: readCoverage(db) };
+  }
   const recentRuns = db.prepare(`
     SELECT id, scope, scope_value, status, extractor_version, metrics, error, created_at, completed_at
     FROM kg_extraction_runs ORDER BY created_at DESC LIMIT 10
@@ -60,7 +75,8 @@ function getKGMetrics(db) {
     GROUP BY vector_type, model_name, dimension ORDER BY items DESC, vector_type, model_name
   `).all();
   return {
-    tables, coverage_by_source: coverage, vector_models: vectorModels, recent_runs: recentRuns,
+    tables: slowSections.tables, coverage_by_source: slowSections.coverage,
+    vector_models: vectorModels, recent_runs: recentRuns,
     workload: readWorkload(db),
   };
 }
