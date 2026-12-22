@@ -9,7 +9,7 @@ const { escapeXML } = require('../services/utils');
 const { getDB } = require('../db/connection');
 const { runJob, JOB_TYPES } = require('../services/jobs');
 const { getTopicTimeline, getTopicGraphNeighborhood } = require('../services/topic-graph');
-const { sendJSON, sendError } = require('./_shared');
+const { sendJSON, sendJobReceipt, sendError } = require('./_shared');
 const { requireAdminPost } = require('./_validation');
 const { normalizeDigestDate, todayDigestDate } = require('../services/date-contract');
 
@@ -253,7 +253,7 @@ function register(routes) {
     const background = parsed.query.background !== 'false';
     if (background) {
       const jobId = await runJob(JOB_TYPES.BUILD_TAG_HIERARCHY, {});
-      return sendJSON(res, 200, { status: 'ok', job_id: jobId, message: 'Tag hierarchy build queued' });
+      return sendJobReceipt(res, jobId, { status: 'ok', message: 'Tag hierarchy build queued' });
     }
     try {
       const { buildTagHierarchy } = require('../services/tag-hierarchy');
@@ -288,7 +288,7 @@ function register(routes) {
 
     if (background) {
       const jobId = await runJob(JOB_TYPES.BUILD_TOPIC_GRAPH, { date, deep });
-      sendJSON(res, 200, { status: 'ok', job_id: jobId, message: `Topic graph build queued for ${date}` });
+      sendJobReceipt(res, jobId, { status: 'ok', message: `Topic graph build queued for ${date}` });
     } else {
       try {
         const { buildTopicGraph } = require('../services/topic-graph');

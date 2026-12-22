@@ -88,85 +88,14 @@ function register(routes) {
   };
 
   // --- KG v2 Metrics API ---
-  routes['/api/kg/metrics'] = (_req, res) => {
-    const db = getDB();
-    if (!db) return sendError(res, 500, 'Database not available');
-
-    const count = (table) => db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c;
-    const coverageBySource = db.prepare(`
-      SELECT s.slug,
-             COALESCE(s.label_zh, s.label) AS label,
-             COUNT(i.id) AS items,
-             SUM(CASE WHEN f.item_id IS NOT NULL THEN 1 ELSE 0 END) AS with_features,
-             SUM(CASE WHEN tags.item_id IS NOT NULL THEN 1 ELSE 0 END) AS with_tags,
-             SUM(CASE WHEN topics.item_id IS NOT NULL THEN 1 ELSE 0 END) AS with_topics,
-             SUM(CASE WHEN mentions.item_id IS NOT NULL THEN 1 ELSE 0 END) AS with_entities,
-             SUM(CASE WHEN vectors.item_id IS NOT NULL THEN 1 ELSE 0 END) AS with_vectors
-      FROM sources s
-      LEFT JOIN information_items i ON i.source_id = s.id
-      LEFT JOIN item_features f ON f.item_id = i.id
-      LEFT JOIN (SELECT DISTINCT item_id FROM item_tag_assignments) tags ON tags.item_id = i.id
-      LEFT JOIN (SELECT DISTINCT item_id FROM item_topic_assignments) topics ON topics.item_id = i.id
-      LEFT JOIN (SELECT DISTINCT item_id FROM entity_mentions) mentions ON mentions.item_id = i.id
-      LEFT JOIN (SELECT DISTINCT item_id FROM item_vectors) vectors ON vectors.item_id = i.id
-      GROUP BY s.slug
-      ORDER BY CASE s.slug
-        WHEN 'x-following' THEN 0
-        WHEN 'hacker-news' THEN 1
-        WHEN 'github-trending' THEN 2
-        WHEN 'hugging-face' THEN 3
-        WHEN 'product-hunt' THEN 4
-        ELSE 99
-      END, s.slug
-    `).all().map(row => {
-      const items = Number(row.items || 0);
-      const pct = (value) => items ? Math.round((Number(value || 0) / items) * 1000) / 10 : 0;
-      return {
-        ...row,
-        feature_coverage_pct: pct(row.with_features),
-        tag_coverage_pct: pct(row.with_tags),
-        topic_coverage_pct: pct(row.with_topics),
-        entity_coverage_pct: pct(row.with_entities),
-        vector_coverage_pct: pct(row.with_vectors),
-      };
-    });
-
-    const recentRuns = db.prepare(`
-      SELECT id, scope, scope_value, status, extractor_version, metrics, error, created_at, completed_at
-      FROM kg_extraction_runs
-      ORDER BY created_at DESC
-      LIMIT 10
-    `).all().map(row => {
-      try { row.metrics = JSON.parse(row.metrics || '{}'); } catch {}
-      return row;
-    });
-
-    const vectorModels = db.prepare(`
-      SELECT vector_type, model_name, dimension, COUNT(*) AS items
-      FROM item_vectors
-      GROUP BY vector_type, model_name, dimension
-      ORDER BY items DESC, vector_type, model_name
-    `).all();
-
-    sendJSON(res, 200, {
-      status: 'ok',
-      tables: {
-        information_items: count('information_items'),
-        topic_taxonomy: count('topic_taxonomy'),
-        dynamic_topics: count('dynamic_topics'),
-        item_features: count('item_features'),
-        kg_tags: count('kg_tags'),
-        item_tag_assignments: count('item_tag_assignments'),
-        entity_mentions: count('entity_mentions'),
-        canonical_entities: count('canonical_entities'),
-        item_topic_assignments: count('item_topic_assignments'),
-        item_vectors: count('item_vectors'),
-        kg_edges: count('kg_edges'),
-      },
-      coverage_by_source: coverageBySource,
-      vector_models: vectorModels,
-      recent_runs: recentRuns,
-    });
+  routes['/api/kg/metrics'] = async (_req, res) => {
+    try {
+      const metrics = await require('../services/radar').readRadar({ view: 'kg-metrics' });
+      sendJSON(res, 200, { status: 'ok', ...metrics });
+    } catch (error) {
+      console.error('[kg-metrics]', error.message);
+      sendError(res, 503, 'Graph metrics temporarily unavailable');
+    }
   };
 
   // --- Full Knowledge Graph API ---

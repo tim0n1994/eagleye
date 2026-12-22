@@ -9,10 +9,24 @@ async function main() {
   if (site.protocol !== 'https:' || site.username || site.password || site.pathname !== '/' || site.search || site.hash) {
     throw new Error('Expected an HTTPS origin');
   }
-  const path = process.env.EAGLEYE_BLOOMTAXON_WRITER_FILE;
-  if (!path || !statSync(path).isFile() || (statSync(path).mode & 0o077)) throw new Error('Writer key file must have mode 0600');
+  const option = process.argv[2];
+  if (option && !['--contract','--context','--weekly'].includes(option)) throw new Error('Unknown option');
+  const path = option === '--context' ? process.env.EAGLEYE_BLOOMTAXON_CONTEXT_FILE : process.env.EAGLEYE_BLOOMTAXON_WRITER_FILE;
+  if (!path || !statSync(path).isFile() || (statSync(path).mode & 0o077)) throw new Error('Key file must have mode 0600');
   const token = readFileSync(path, 'utf8').trim();
-  if (!/^[a-zA-Z0-9_-]{43,128}$/.test(token)) throw new Error('Invalid writer key format');
+  if (!/^[a-zA-Z0-9_-]{43,128}$/.test(token)) throw new Error('Invalid key format');
+  if (option) {
+    let route = option === '--context' ? '/api/bloomtaxon/research-context' : '/api/bloomtaxon/producer-contract';
+    if (option === '--weekly') {
+      const ref = process.argv[3] ?? '0';
+      route = '/api/bloomtaxon/weekly-research?' + (/^\d+$/.test(ref) ? 'after=' : 'week_end=') + encodeURIComponent(ref);
+    }
+    const result = await fetch(new URL(route,site), { redirect:'error', signal:AbortSignal.timeout(15000),
+      headers:{ Authorization:'Bearer ' + token } });
+    if (!result.ok) throw new Error('Read failed; HTTP ' + result.status);
+    process.stdout.write(JSON.stringify(await result.json()) + '\n');
+    return;
+  }
   const body = readFileSync(0);
   if (body.length > PDF_BODY_BYTES) throw new Error('Payload is too large');
   const payload = JSON.parse(body.toString('utf8'));
@@ -25,6 +39,7 @@ async function main() {
   if (!result.ok) throw new Error('Ingest failed; HTTP ' + result.status);
   const receipt = await result.json();
   if (!['created', 'already_present'].includes(receipt.status)) throw new Error('Unexpected receipt');
-  process.stdout.write(JSON.stringify({ status: receipt.status, key: receipt.key }) + '\n');
+  const { status, key, producer_notice, research_mode, handover_acknowledged } = receipt;
+  process.stdout.write(JSON.stringify({ status, key, producer_notice, research_mode, handover_acknowledged }) + '\n');
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

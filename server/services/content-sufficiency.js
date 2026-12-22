@@ -116,9 +116,10 @@ function shouldBlockDeepEnrich(item) {
 }
 
 /** Fail-open: a missing or corrupted switch config keeps the gate ON. */
-function isSufficiencyGateEnabled() {
+function isSufficiencyGateEnabled(db) {
   try {
-    return getSwitches().sufficiency_gate !== false;
+    const read = db ? key => require('../db/user-data').getValue(key, undefined, db) : undefined;
+    return getSwitches(read).sufficiency_gate !== false;
   } catch {
     return true;
   }
@@ -139,6 +140,16 @@ function isDigestInclusionBlocked(item, gateEnabled = isSufficiencyGateEnabled()
   return gateEnabled && shouldBlockDeepEnrich(item);
 }
 
+function digestEvidenceExcerpt(item, summary) {
+  const title = cleanText(item.title);
+  for (const value of [summary?.one_liner, summary?.short_summary, summary?.one_liner_zh,
+    summary?.short_summary_zh, item.original_summary, item.content_text]) {
+    const text = usableCandidate(value, title);
+    if (text && !isWallShaped(text) && !isUnreadableShaped(text)) return text.slice(0, 240);
+  }
+  return '';
+}
+
 module.exports = {
   CONTENT_STATES,
   BLOCKING_STATES,
@@ -147,4 +158,5 @@ module.exports = {
   isSufficiencyGateEnabled,
   deepEnrichSkipReason,
   isDigestInclusionBlocked,
+  digestEvidenceExcerpt,
 };

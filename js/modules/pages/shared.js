@@ -346,7 +346,9 @@ export function renderItemCard(item) {
  * Compact mini card for source detail 3-column grid.
  * Shows key info in a small card ~2 feed-rows tall.
  */
-export function renderItemMiniCard(item) {
+export function renderItemMiniCard(item, options) {
+  const newsIndex = options?.newsIndex;
+  const previewable = Number.isInteger(newsIndex);
   const popularity = item.popularity || {};
   const summary = item.ai_summary || {};
   const isXFollowing = item.source_slug === 'x-following';
@@ -379,7 +381,7 @@ export function renderItemMiniCard(item) {
   const lang = item.source_payload?.language || item.language ? `<span class="mini-lang">${escapeHtml(item.source_payload?.language || item.language || '')}</span>` : '';
 
   return `
-    <article class="mini-card${isXFollowing ? ' mini-card-x' : ''}" data-editor-item-id="${escapeAttr(item.id || item.item_id || '')}">
+    <article class="mini-card${isXFollowing ? ' mini-card-x' : ''}" data-editor-item-id="${escapeAttr(item.id || item.item_id || '')}"${previewable ? ` data-news-index="${newsIndex}"` : ''}>
       <div class="mini-card-top">
         <h4 class="mini-title${isXFollowing ? ' mini-title-x' : ''}">
           <a href="${escapeAttr(item.canonical_url || '#')}" target="_blank" rel="noopener">${escapeHtml(title)}</a>
@@ -402,6 +404,7 @@ export function renderItemMiniCard(item) {
       </div>
       ${topics ? `<div class="mini-card-bottom">${topics}</div>` : ''}
       <div class="mini-card-actions">
+        ${previewable ? `<button type="button" class="news-preview" aria-controls="news-detail">${getLanguage() === 'zh' ? '查看摘要' : 'Read summary'}</button>` : ''}
         <a class="mini-action mini-action-link" href="${escapeAttr(item.canonical_url || '#')}" target="_blank" rel="noopener">${escapeHtml(originalLabel)}</a>
       </div>
     </article>
@@ -411,7 +414,7 @@ export function renderItemMiniCard(item) {
 // Trust badge for source quality (Phase 3.A): surfaces source_profiles.source_type
 // so readers can weigh "is this hype?" against the source's noise profile.
 // early_signal/originator → green; noisy → red (down-weighted); amplifier → muted.
-export function trustBadge(sourceType, noiseRate) {
+export function trustBadge(sourceType, noiseRate = null) {
   const type = sourceType || 'amplifier';
   const labels = {
     early_signal: { label: t('trust.early_signal'), cls: 'trust-early' },
@@ -423,7 +426,7 @@ export function trustBadge(sourceType, noiseRate) {
   const noiseTag = type === 'noisy' && typeof noiseRate === 'number'
     ? ` ${(noiseRate * 100).toFixed(0)}%`
     : '';
-  return ` <span class="source-trust ${info.cls}" title="${escapeAttr(t('trust.quality', { type: info.label }))}${noiseRate != null ? ` (${escapeAttr(t('trust.noise', { n: formatNumber(noiseRate, { style: 'percent' }) }))})` : ''}">${info.label}${noiseTag}</span>`;
+  return ` <span class="source-trust ${info.cls}" title="${escapeAttr(t('trust.quality', { type: info.label }))}${noiseRate !== null ? ` (${escapeAttr(t('trust.noise', { n: formatNumber(noiseRate, { style: 'percent' }) }))})` : ''}">${info.label}${noiseTag}</span>`;
 }
 
 // ─── For You (personal feed: alpha × relevance, unseen-first) ───

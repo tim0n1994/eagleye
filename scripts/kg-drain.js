@@ -21,9 +21,8 @@
 // Fire floor copied from the enrich drainer (backlog < 200 → skip).
 const FIRE_THRESHOLD = 200;
 
-// Idle catch-up window, default 00:30–05:30 local: inside it the drain runs
-// oldest-first with catch-up caps to chew the old backlog
-// (旧积压空闲时段补齐). Override with EAGLEYE_KG_DRAIN_IDLE_WINDOW=HH:MM-HH:MM.
+// Keep the legacy window flag in job parameters. Actual ordering and caps
+// are governed by the observed backlog and load in kg-drainer.js.
 const DEFAULT_IDLE_WINDOW = '00:30-05:30';
 
 function isDrainerEnabled() {
@@ -47,67 +46,59 @@ function inIdleWindow(date, windowSpec = process.env.EAGLEYE_KG_DRAIN_IDLE_WINDO
 }
 
 /**
- * Read-only convergence backlog: non-duplicate items from an active source
- * that still miss KG features, the current semantic-hash vector, the current
- * semantic-lite vector, or a dynamic-topic assignment. This is the drainable
- * fair_items caliber: inactive-source rows can never be selected by a drain.
- * Semantic-hash also pins the live model; content-hash drift is not counted
- * here (production audit 2026-10-23 found 0 drifted rows). Opened strictly
- * read-only — the script never writes the production DB.
- *
- * R3.0 跨天重复治理: 口径 = 非 dup 行（BACKLOG_REAL caliber）— 排除
- * duplicate_of IS NOT NULL 的软标记重复行; dup 行不再虚抬 200 条火线。
+ * Count the union of missing KG products once per eligible item, using
+ * the same read-only query and model policy as the worker and status API.
  */
-function defaultCountBacklog() {
-  const Database = require('better-sqlite3'); // lazy: keeps import side-effect free
-  const { getDBPath } = require('../server/config');
-  const db = new Database(getDBPath(), { readonly: true });
-  try {
-    return db.prepare(`
-      SELECT COUNT(*) AS backlog
-      FROM information_items i JOIN sources s ON s.id = i.source_id
-      WHERE s.is_active = 1 AND i.duplicate_of IS NULL
-        AND (NOT EXISTS (SELECT 1 FROM item_features f WHERE f.item_id = i.id)
-          OR NOT EXISTS (SELECT 1 FROM item_vectors v WHERE v.item_id = i.id
-                         AND v.vector_type = 'semantic-hash'
-                         AND v.model_name = 'eagleye-hash-v1')
-          OR NOT EXISTS (SELECT 1 FROM item_vectors v WHERE v.item_id = i.id
-                         AND v.vector_type = 'semantic-lite'
-                         AND v.model_name = 'eagleye-hash-v1')
-          OR NOT EXISTS (SELECT 1 FROM item_topic_assignments a WHERE a.item_id = i.id
-                         AND a.topic_kind = 'dynamic'))
-    `).get().backlog;
-  } finally {
-    db.close();
-  }
+function defaultWorkload() {
+  const work = require('../server/services/kg-metrics').readWorkloadFile();
+  return {
+    backend: work.backend, pending: work.pending, missing_features: work.missing_features,
+    missing_topics: work.missing_topics, missing_embeddings: work.missing_embeddings,
+    computed_at: new Date().toISOString(),
+  };
 }
 
 /** Goes through the job system so the drain is visible, cancellable and
  *  singleton-protected like every other job. */
 async function defaultFireDrainJob(params) {
   const { runJob, JOB_TYPES } = require('../server/services/jobs');
+  // This timer runs in a separate process from the weekly graph scheduler.
+  const { getDB } = require('../server/db/connection');
+  const building = getDB().prepare(`
+    SELECT 1 FROM background_jobs WHERE job_type = ?
+      AND ((status = 'queued' AND created_at >= datetime('now', '-15 minutes'))
+        OR (status = 'running' AND COALESCE(datetime(lease_expiry),
+          datetime(started_at, '+15 minutes')) > datetime('now')))
+    LIMIT 1
+  `).get(JOB_TYPES.BUILD_TOPIC_GRAPH);
+  if (building) return { skipped: 'topic-graph-active' };
   const jobId = await runJob(JOB_TYPES.KG_DRAIN, params);
-  if (!jobId) throw new Error('kg-drain job was not queued (job intake paused?)');
+  if (!jobId) throw new Error('kg-drain job intake unavailable, check the pause switch and SQLite writer logs');
   return { job_id: jobId };
 }
 
 async function main(deps = {}) {
   if (!isDrainerEnabled()) return { skipped: 'disabled' };
   const {
-    countBacklog = defaultCountBacklog,
-    fireDrainJob = defaultFireDrainJob,
+    countBacklog, fireDrainJob,
     now = () => new Date(),
   } = deps;
-  const backlog = await countBacklog();
+  const sample = countBacklog ? null : defaultWorkload();
+  const backlog = countBacklog ? await countBacklog() : sample.pending;
   if (!Number.isFinite(backlog) || backlog < FIRE_THRESHOLD) {
     return { skipped: 'backlog-below-threshold', backlog };
   }
   const idleWindow = inIdleWindow(now());
-  const { job_id } = await fireDrainJob({ idleWindow });
-  return { fired: true, job_id };
+  // This process runs the job immediately. Pass only totals to reuse the
+  // exact threshold sample when selecting the lane, without a second scan.
+  const result = fireDrainJob ? await fireDrainJob({ idleWindow })
+    : await defaultFireDrainJob({ idleWindow, workload: sample });
+  return result.skipped ? result : { fired: true, job_id: result.job_id };
 }
 
 async function cli() {
+  // Match server.js configuration while preserving explicit timer overrides.
+  if (isDrainerEnabled()) require('dotenv').config({ quiet: true });
   const result = await main();
   console.log(JSON.stringify(result));
 }

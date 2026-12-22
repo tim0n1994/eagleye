@@ -8,6 +8,7 @@
 import { $, escapeAttr, escapeHtml, localDateStr, normalizeDateStr } from '../utils.js';
 import { getLanguage, t, getLocale, formatDate, formatNumber } from '../i18n.js';
 import { router } from '../router.js';
+import { attachNewsReader, renderReaderTools } from './home-appearance.js';
 import { publishingHomeToolbar } from '../publishing-editor.js';
 import { API_BASE, fetchJSON, getItemDisplayTitle, orderedSourceEntries, pickZh, renderItemMiniCard, showError, showLoader , setSourcesCache } from './shared.js';
 
@@ -32,8 +33,10 @@ try {
      const allSources = srcData.sources || [];
      setSourcesCache(allSources);
 
-     // Fetch today's items (initial batch: 60, progressive loading picks up the rest)
-     let data = await fetchJSON(`${API_BASE}/items?date=${encodeURIComponent(today)}&limit=60`);
+     const fetchNews = (date, limit, offset = 0) => fetchJSON(`${API_BASE}/items?${new URLSearchParams({
+       date, limit, offset, sort: 'source-balanced',
+     })}`);
+     let data = await fetchNews(today, 60);
 
      // If no items for today, try getting most recent date with data
      let displayDate = today;
@@ -41,12 +44,19 @@ try {
      if ((data.items || []).length === 0 && !queryDate) {
        const latestDate = sysData?.stats?.latest_digest_date;
        if (/^(\d{8}|\d{4}-\d{2}-\d{2})$/.test(latestDate || '') && normalizeDateStr(latestDate) !== normalizeDateStr(today)) {
-         data = await fetchJSON(`${API_BASE}/items?date=${latestDate}&limit=60`);
+         data = await fetchNews(latestDate, 60);
          displayDate = latestDate;
          dateIsToday = false;
        }
      }
      const zh = getLanguage() === 'zh';
+     let sourceTotals = data.source_totals;
+     const sourceCount = (slug, loaded) => {
+       const total = sourceTotals && slug ? sourceTotals[slug] ?? 0 : null;
+       if (total === 0) return zh ? '该日暂无条目' : 'No items for this date';
+       const count = total === null ? formatNumber(loaded) : `${formatNumber(loaded)} / ${formatNumber(total)}`;
+       return zh ? `已加载 ${count}` : `${count} loaded`;
+     };
      let loadedCount = (data.items || []).length;
      const dailyTotal = Number.isFinite(data.total) ? data.total : null;
      const loadedLabel = () => t('home.loaded_count', { loaded: formatNumber(loadedCount), total: dailyTotal === null ? t('common.unknown') : formatNumber(dailyTotal) });
@@ -81,8 +91,11 @@ try {
        }
      }
 
+      const sourceEntries = orderedSourceEntries(bySourceMap, allSources);
+      const readerItems = [];
+      const renderNewsCard = item => renderItemMiniCard(item, {newsIndex: readerItems.push(item) - 1});
       const html = `
-       <section class="page-section">
+       <section class="page-section news-page">
          <div class="issue-header">
           <div class="issue-meta">
             <span class="issue-number">${t('home.issue', { date: displayDate })}</span>
@@ -126,8 +139,10 @@ try {
           <input type="text" class="search-input-hero" id="heroSearchInput" aria-label="${escapeAttr(t('common.search_ph'))}" placeholder="${escapeAttr(t('common.search_ph'))}" autocomplete="off">
         </div>
 
+         <div class="news-workspace">
+           ${renderReaderTools(zh, sourceEntries, labelToObj)}
          <div class="section-anchor-nav" id="sectionNav">
-           ${orderedSourceEntries(bySourceMap, allSources).map(([src, _items, sourceObjFromOrder]) => {
+           ${sourceEntries.map(([src, _items, sourceObjFromOrder]) => {
              const sourceObj = sourceObjFromOrder || labelToObj[src];
              const slug = sourceObj ? sourceObj.slug : '';
              const displayName = sourceObj ? pickZh(sourceObj.label, sourceObj.label_zh) : src;
@@ -136,20 +151,22 @@ try {
          </div>
 
          <div class="items-by-source">
-           ${orderedSourceEntries(bySourceMap, allSources).map(([source, items, sourceObjFromOrder]) => {
+           ${sourceEntries.map(([source, items, sourceObjFromOrder]) => {
              const sourceObj = sourceObjFromOrder || labelToObj[source];
              const displayName = sourceObj ? pickZh(sourceObj.label, sourceObj.label_zh) : source;
              return `
-             <section id="section-${escapeAttr(source)}" class="source-section">
+             <section id="section-${escapeAttr(source)}" data-source-slug="${escapeAttr(sourceObj?.slug || '')}" class="source-section">
                <div class="source-section-header">
-                 <h3 class="source-section-title">${escapeHtml(displayName)}</h3>
-                 <span class="source-section-count">${items.length} ${zh ? '已加载' : 'loaded'}</span>
+                 <h3 class="source-section-title">${sourceObj?.slug ? `<a href="/sources/${escapeAttr(sourceObj.slug)}">${escapeHtml(displayName)}</a>` : escapeHtml(displayName)}</h3>
+                 <span class="source-section-count">${sourceCount(sourceObj?.slug, items.length)}</span>
                </div>
                <div class="feed-list">
-                 ${items.map(item => renderItemMiniCard(item)).join('')}
+                 ${items.map(renderNewsCard).join('')}
                </div>
              </section>
            `;}).join('')}
+         </div>
+
          </div>
 
         <details style="margin-top:24px;border-top:1px solid var(--rule);padding-top:16px">
@@ -157,7 +174,7 @@ try {
           <div id="textDigestView" style="margin-top:12px;font-family:var(--font-mono);font-size:12px;line-height:1.8;color:var(--fg-dim);white-space:pre-wrap">${(() => {
             // Build a plain-text digest of all items grouped by source (§7.2 SSR text view).
             let txt = `${getLanguage() === 'zh' ? ' Eagleye 每日信息流' : ' Eagleye Daily Feed'} — ${displayDate}\n${'='.repeat(60)}\n\n`;
-            for (const [src, srcItems] of orderedSourceEntries(bySourceMap, allSources)) {
+            for (const [src, srcItems] of sourceEntries) {
               const sourceObj = labelToObj[src];
               const displayName = sourceObj ? pickZh(sourceObj.label, sourceObj.label_zh) : src;
               txt += `\n## ${displayName} (${srcItems.length})\n\n`;
@@ -180,6 +197,8 @@ try {
     `;
 
     container.innerHTML = html;
+    const reader = attachNewsReader(container, readerItems, zh);
+    router.onCleanup(reader.dispose);
 
     // Async: fetch last 7 days activity strip.
     fetchJSON(`${API_BASE}/digest/coverage`).then(covData => {
@@ -213,10 +232,11 @@ try {
       el.textContent = t('home.entities_scored', { entities: formatNumber(s.entities || 0), scored: formatNumber(s.scored || 0) });
     }).catch(() => { const el = document.getElementById('heroStatExtra'); if (el) el.style.display = 'none'; });
 
-    // Fetch and render the AI Daily Digest for this date (§7.2: homepage must
-    // show an AI-generated digest above the source sections). Non-blocking —
-    // if no digest exists or the fetch fails, the section stays hidden.
-    fetchJSON(`/api/digest?date=${encodeURIComponent(displayDate)}`).then(digestData => {
+    // Show the latest published briefing on the live feed. A date chosen
+    // explicitly always opens the exact archive day.
+    const digestQuery = new URLSearchParams({ date: displayDate });
+    if (!queryDate) digestQuery.set('latest', '1');
+    fetchJSON(`/api/digest?${digestQuery}`).then(digestData => {
       const digest = digestData.digest;
       const el = document.getElementById('homeDigest');
       if (!el) return;
@@ -250,7 +270,7 @@ try {
           const src = card.querySelector('.card-source, .mini-source')?.textContent?.toLowerCase() || '';
           const oneLiner = card.querySelector('.card-one-liner')?.textContent?.toLowerCase() || '';
           const visible = !q || title.includes(q) || summary.includes(q) || src.includes(q) || oneLiner.includes(q);
-          card.style.display = visible ? '' : 'none';
+          card.hidden = !visible;
           // Highlight matching text
           const titleEl = card.querySelector('.card-title a, .mini-title a') || card.querySelector('.card-title, .mini-title');
           if (visible && q && titleEl) {
@@ -265,31 +285,16 @@ try {
         // Update visible counts for source sections
         container.querySelectorAll('.source-section').forEach(section => {
           const cards = section.querySelectorAll('.info-card, .mini-card');
-          const visible = Array.from(cards).filter(c => c.style.display !== 'none').length;
+          const visible = Array.from(cards).filter(c => !c.hidden).length;
           const countEl = section.querySelector('.source-section-count');
-          if (countEl) countEl.textContent = t('home.items_count', { n: formatNumber(visible) });
+          if (countEl) {
+            countEl.textContent = q
+              ? t('home.items_count', { n: formatNumber(visible) })
+              : sourceCount(section.dataset.sourceSlug, cards.length);
+          }
         });
+        reader.refresh();
       }, { passive: true });
-    }
-
-    // Sticky section nav behavior
-    const sections = container.querySelectorAll('.source-section');
-    const nav = container.querySelector('#sectionNav');
-    if (nav && sections.length > 0) {
-      const onScroll = () => {
-        let current = '';
-        sections.forEach(sec => {
-          const top = sec.getBoundingClientRect().top;
-          if (top < 200) current = sec.id;
-        });
-        nav.querySelectorAll('.anchor-link').forEach(a => {
-          a.classList.toggle('active', a.getAttribute('href') === `#${current}`);
-        });
-      };
-      window.addEventListener('scroll', onScroll, { passive: true });
-      // The listener outlives the DOM it updates, so without this it stacks up
-      // one live copy per visit to the home page.
-      router.onCleanup(() => window.removeEventListener('scroll', onScroll));
     }
 
     /** @type {any} */ (window).__changeDate = (delta) => {
@@ -310,15 +315,22 @@ try {
     if (feedContainer && loadedCount && (dailyTotal === null || loadedCount < dailyTotal)) {
       const sentinel = document.createElement('div');
       sentinel.className = 'load-sentinel';
+      // Filtering may keep the sentinel in view indefinitely, without a new
+      // intersection event. Keep a manual way to reach the next batch.
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'action-btn';
+      more.textContent = zh ? '加载更多条目' : 'Load more items';
+      sentinel.append(more);
       feedContainer.appendChild(sentinel);
-      let loading = false;
       let active = true;
-      const observer = new IntersectionObserver(async ([entry]) => {
-        if (!entry.isIntersecting || loading || !active) return;
-        loading = true;
+      const loadMore = async () => {
+        if (more.disabled || !active) return;
+        more.disabled = true;
         try {
-          const next = await fetchJSON(`${API_BASE}/items?date=${encodeURIComponent(displayDate)}&offset=${loadedCount}&limit=40`);
+          const next = await fetchNews(displayDate, 40, loadedCount);
           if (!active) return;
+          sourceTotals = next.source_totals ?? sourceTotals;
           for (const item of next.items || []) {
             const src = item.source_label || 'Other';
             let section = feedContainer.querySelector(`#section-${CSS.escape(src)}`);
@@ -326,19 +338,18 @@ try {
               const wrapper = document.createElement('section');
               wrapper.id = `section-${src}`;
               wrapper.className = 'source-section';
-              wrapper.innerHTML = `<div class="source-section-header"><h3 class="source-section-title">${escapeHtml(src)}</h3><span class="source-section-count">0 ${zh ? '已加载' : 'loaded'}</span></div><div class="feed-list"></div>`;
+              wrapper.dataset.sourceSlug = item.source_slug || '';
+              wrapper.innerHTML = `<div class="source-section-header"><h3 class="source-section-title">${escapeHtml(src)}</h3><span class="source-section-count"></span></div><div class="feed-list"></div>`;
               feedContainer.insertBefore(wrapper, sentinel);
+              reader.addSource(src);
               section = wrapper;
             }
             const list = section.querySelector('.feed-list');
-            if (list) {
-              const count = section.querySelector('.source-section-count');
-              list.insertAdjacentHTML('beforeend', renderItemMiniCard(item));
-              const currentCount = list.children.length;
-              if (count) count.textContent = `${currentCount} ${zh ? '已加载' : 'loaded'}`;
-            }
+            if (list) list.insertAdjacentHTML('beforeend', renderNewsCard(item));
           }
           loadedCount += (next.items || []).length;
+          if (heroSearchInput) heroSearchInput.dispatchEvent(new Event('input'));
+          else reader.refresh();
           const count = document.getElementById('homeLoadedCount');
           if (count) count.textContent = loadedLabel();
           if (!(next.items || []).length || (dailyTotal !== null && loadedCount >= dailyTotal) || (next.items || []).length < 40) {
@@ -350,7 +361,11 @@ try {
           active = false;
           observer.disconnect();
           sentinel.textContent = zh ? '后续条目加载失败，请刷新重试。' : 'More items could not be loaded. Refresh to retry.';
-        } finally { loading = false; }
+        } finally { more.disabled = false; }
+      };
+      more.addEventListener('click', loadMore);
+      const observer = new IntersectionObserver(([entry]) => {
+        if (entry.isIntersecting) void loadMore();
       }, { rootMargin: '400px' });
       observer.observe(sentinel);
       router.onCleanup(() => { active = false; observer.disconnect(); });

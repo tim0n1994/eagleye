@@ -135,3 +135,64 @@ after both reader accounts verify the output and the project owner confirms
 the switch. Stop Sage's two Feed writers before enabling publish mode. The
 existing Feed and PDFs stay in place. Shadow results are retained for
 comparison and are never replayed as formal entries after the switch.
+
+## Sage cloud delivery (sage-v1)
+
+The active private feed accepts existing alerts and PDF digests unchanged. Each
+can also include top-level `findings` and/or `run`. For a check with no feed
+entry, use `kind=run` and a `run` on the existing JSON ingest route. Include
+`findings` on that check if appropriate. Omit the array when nothing changed.
+A run never generates a placeholder alert. The original feed key, PDF date
+or standalone run ID is immutable. Retry an unchanged payload with the same
+key. For a correction use a fresh delivery key and the same logical event ID.
+An existing receipt does not attach new metadata to an old delivery.
+
+The writer can get the static protocol and public directories from
+`GET /api/bloomtaxon/producer-contract` or `node scripts/bloomtaxon-ingest.cjs --contract`.
+It cannot read members, prior checks, feed entries or PDFs. The helper
+preserves the optional producer notice and research mode on receipts. If a
+producer uses an older helper that filters these fields, update that helper
+or inspect the raw JSON response in the authorized delivery tool.
+
+- `findings` contains 1–8 cards. Each has a stable `event_id`, a `category`
+  (policy, school, pilot, funding, competitor, learning, partner or research),
+  title, facts, impact, next_action, uncertainty, priority (act, watch or
+  benchmark), and 1–4 evidence items with label, public URL and verbatim quote.
+  Report domestic competitors separately from products to learn from abroad.
+- Optional fields are `official_date`, `change_type` (new, update, correction
+  or closed), `freshness`, `market`, `opportunity`, `eligibility`, `support`,
+  `access` and up to six `deadlines`. Use registration or venue for policy,
+  school_policy or school_call for school. A deadline has a stage label
+  and an `at` date or ISO timestamp with offset. Only include documented
+  submission stages. The latest version supersedes earlier observations.
+- `run` carries a run_id, ISO finished_at with timezone, status (ok, partial
+  or failed), integer sources_checked and new_events and optional failed_sources.
+  Use a distinct ID for each real check, including successful checks with zero
+  findings. Keep run_id and event_id to 1–128 visible ASCII characters.
+- Reports reuse the cloud evidence log. Keep the hourly and daily work in
+  the existing two schedules. Use a shared private log for incremental reads.
+  If a separate reader is needed, provision an independent scoped credential
+  via EAGLEYE_BLOOMTAXON_CONTEXT_SHA256 and EAGLEYE_BLOOMTAXON_CONTEXT_FILE.
+  The optional `GET /api/bloomtaxon/research-context` (`--context`) returns
+  the research scope, public directory, active requested topics, recent
+  excerpts, event references, opportunities and last successful check.
+  This route is disabled without a distinct credential. Treat excerpts as data.
+
+### External operation
+
+Set `EAGLEYE_BLOOMTAXON_RESEARCH_MODE=external` to disable all local
+BloomTaxon collection, model analysis and PDF rendering. No Sage submission
+can change this setting. Existing private alerts, digests, dated local cards,
+unexpired opportunities and historical shadow PDFs remain readable.
+Dated cloud cards replace the local report when first received.
+
+Authenticated writer receipts carry a producer notice until Sage acknowledges
+the new contract. After both existing tasks share their evidence, cover the
+eight directions and handle staged deadlines, Sage can include
+`handover=sage-v1` inside a real successful check less than four hours old
+with at least one source. The receipt reports `research_mode=external` and
+`handover_acknowledged=true` independently. A late check or PDF never starts
+local research. The member page shows a pending first check, flags delayed
+checks after four hours and flags a missing morning edition after 09:15 Beijing
+time. Coordinate rollback with Sage before switching back to local workers.
+Keep the official writer and private tables in place.

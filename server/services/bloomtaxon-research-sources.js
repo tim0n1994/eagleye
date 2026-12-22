@@ -3,18 +3,22 @@ const { execFile } = require('node:child_process');
 const cheerio = require('cheerio');
 const { XMLParser } = require('fast-xml-parser');
 const { fetchPublic } = require('./publishing-media');
+const policies = require('./bloomtaxon-policy-sources');
+const schools = require('./bloomtaxon-school-sources');
 
 const BEIJING_EDU = { label: 'Beijing Municipal Education Commission', url: 'https://jw.beijing.gov.cn/tzgg/',
-  links: '.announce_list li a[href]', article: '#zoom, .TRS_UEDITOR, #NewsArticleContent, article', focus: ['beijing', 'pilot', 'research'] };
+  links: '.announce_list li a[href]', article: '#zoom, .TRS_UEDITOR, #NewsArticleContent, article', focus: ['beijing', 'pilot', 'research', 'school', 'competitor'] };
 const BEIJING_SCIENCE = { label: 'Beijing Municipal Science and Technology Commission',
   url: 'https://kw.beijing.gov.cn/zwgk/tzgg/', links: '.list li a[href]',
-  article: '.detailed-content, .TRS_UEDITOR, article', focus: ['beijing', 'funding', 'pilot', 'research'] };
+  article: '.detailed-content, .TRS_UEDITOR, article', focus: ['beijing', 'funding', 'pilot', 'research', 'policy'] };
 const CODE_ORG = { label: 'CodeAI', url: 'https://code.org/en-US/about/news',
-  focus: ['competitor'], links: 'main a[href*="/news/"]',
+  focus: ['learning'], market: 'international', links: 'main a[href*="/news/"]',
   card: '[class*="actionBlock-module__actionBlock"]', article: 'main', articleDate: 'main p' };
-const DEFAULT_SOURCES = [BEIJING_EDU, BEIJING_SCIENCE, CODE_ORG];
+const DEFAULT_SOURCES = [BEIJING_EDU, BEIJING_SCIENCE, CODE_ORG,
+  ...policies.map(source => ({ ...source, market: 'china' })),
+  ...schools.map(source => ({ ...source, market: 'china' }))];
 const ACCEPT = 'text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,text/xml';
-const MAX_REQUESTS = 12;
+const MAX_REQUESTS = 13; // Six official directories, an optional search, three notices with one attachment each.
 const MAX_TIME = 50_000;
 const xml = new XMLParser({ ignoreAttributes: false, processEntities: false, parseTagValue: false });
 
@@ -113,14 +117,16 @@ function htmlLinks($, selector, source, base, attachments = false) {
     const a = $(element);
     const url = urlFor(a.attr('href'), source, base);
     const context = a.closest(source.card || 'li, article, tr');
-    const title = normalize(a.attr('title') || (source.card ? context.find('h2,h3,h4').first().text() : '') || a.text(), 240);
+    const cardTitle = !attachments && source.card ? context.find(source.cardTitleSelector || 'h2,h3,h4').first().text() : '';
+    const title = normalize(a.attr('title') || cardTitle || a.text(), 240);
     if (!url || !title || seen.has(url) || url === base
       || /\.(?:docx?|xlsx?|zip|rar|jpe?g|png)(?:[?#]|$)/i.test(url)
       || (!attachments && /\.pdf(?:[?#]|$)/i.test(url))) return [];
     seen.add(url);
-    const cardDate = source.card ? context.find('p').toArray().map(node => $(node).text().trim())
+    const cardDate = source.cardDateSelector ? context.find(source.cardDateSelector).first().text()
+      : source.card ? context.find('p').toArray().map(node => $(node).text().trim())
       .find(text => text.length <= 26 && dayFrom(text)) : null;
-    const date = dayFrom(context.find('time').attr('datetime') || cardDate || context.text())
+    const date = dayFrom(context.find('time').attr('datetime') || source.parseCardDate?.(cardDate || '') || cardDate || context.text())
       || dayFrom(a.attr('data-date'));
     return [{ url, title, date }];
   });
@@ -131,15 +137,28 @@ const FOCUS_TERMS = {
   funding: /资助|基金|申报|征集|揭榜|拟立项|专项|fund|grant|proposal/i,
   pilot: /试点|合作|中小学|学校|场馆|青少年|pilot|school|museum/i,
   research: /课题|实验室|科研|研究|science fair|research|lab\b/i,
-  competitor: /launch|product|curriculum|course|pricing|platform|pilot|价格|课程|平台|发布/i,
+  competitor: /青少年|人工智能|科创|研学|编程|课程|夏令营|冬令营|营地|教育服务|产品发布/,
+  learning: /launch|product|curriculum|course|pricing|platform|pilot|classroom|learning|teacher/i,
+  policy: /公司注册|注册登记|登记注册|市场主体|经营主体|开办企业|企业开办|企业登记|公司登记|设立登记|住所登记|注册资本|出资期限|营业执照|登记管理|年报|年度报告|年检|创业|初创|科技型企业|中小企业|项目落地|落地支持|场地|用房|房租|租金|租赁补贴|工位|空间支持|空间载体|孵化|入驻|众创空间|园区扶持|政策兑现|成长社区|(?:教育|人工智能|信息服务业|科创).*(?:申报|扶持|补贴)/,
+  school: /校中校|校内办学|联合办学|联合学校|联合培养|协同育人|贯通培养|大中衔接|大中小学|高校.*中学|中学.*高校|共建|校企合作|合作办学|合作机构|合作伙伴|课程引进|课程服务|研学课程|科技教育|科创课程|实践基地|社会力量|项目招募|对外招募|公开招募|(?:教育|课程|研学|科创|合作|机构|青少年).*(?:比选|遴选|征集)/,
 };
+
+function opportunityFocus(focus) {
+  return focus === 'policy' || focus === 'school';
+}
 
 function rank(text, topic) {
   const words = (topic.topic + ' ' + topic.scope).toLowerCase().match(/[a-z0-9]{3,}|[\p{Script=Han}]{2,}/gu) || [];
   const lower = text.toLowerCase();
   const exact = words.filter(word => lower.includes(word)).length;
-  const contextual = ['beijing','funding','pilot','research','competitor']
+  const contextual = Object.keys(FOCUS_TERMS)
     .filter(focus => FOCUS_TERMS[focus].test(text)).length;
+  if (opportunityFocus(topic.focus)) {
+    if (!FOCUS_TERMS[topic.focus].test(text)) return 0;
+    if (/公务员|招聘|录用|人员公示|获奖名单|采购结果|中标公告|成交公告|拟支持名单|名单进行公告/.test(text)) return 0;
+    const direct = /校中校|联合办学|合作办学|联合培养|公司注册|企业登记|登记注册|注册登记|开办企业|设立登记|项目落地|场地|租金|房租|入驻|孵化|空间载体/;
+    return 4 + exact + Number(direct.test(text)) * 8 + Number(/招募|征集|遴选|比选|申报|截止|延期/.test(text)) * 3;
+  }
   return exact * 5 + contextual + (FOCUS_TERMS[topic.focus].test(text) ? 4 : 0);
 }
 
@@ -149,14 +168,15 @@ async function searxCandidates(topic, sources, get, endpoint) {
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('invalid_search_adapter');
   const query = topic.topic + ' ' + topic.scope + ' ' + {
     beijing: '北京 中小学 人工智能', funding: '资助 申报 资格 截止', pilot: '学校 场馆 合作 试点 招募',
-    research: '研究 课题 科研 青少年', competitor: 'product pricing curriculum channels',
+    research: '研究 课题 科研 青少年', competitor: '国内 青少年 AI 课程 营地', learning: 'product pricing curriculum channels',
+    policy: '企业登记 申报 截止 场地支持', school: '北京 中学 大学 校中校 合作 招募',
   }[topic.focus];
   url.search = new URLSearchParams({ q: query.trim(), format: 'json', time_range: 'month' }).toString();
   const response = await get(url.href, { url: endpoint, path: new URL(endpoint).pathname }, 'application/json');
   const results = JSON.parse(response.buffer.toString('utf8')).results;
   if (!Array.isArray(results)) throw new Error('invalid_search_response');
   return results.slice(0, 25).flatMap(result => {
-    const source = sources.find(value => urlFor(result.url, value));
+    const source = sources.find(value => value.focus.includes(topic.focus) && urlFor(result.url, value));
     if (!source) return [];
     return [{ url: urlFor(result.url, source), title: normalize(result.title, 240), date: null, source, index: null }];
   });
@@ -164,7 +184,8 @@ async function searxCandidates(topic, sources, get, endpoint) {
 
 async function findCandidates(topic, previous, env, get, currentDay, checkBefore = Infinity) {
   const sources = catalog(env);
-  const selected = sources.filter(source => source.focus.includes(topic.focus)).slice(0, 4);
+  // Reserve two requests per candidate for the primary notice and one attachment.
+  const selected = sources.filter(source => source.focus.includes(topic.focus)).slice(0, MAX_REQUESTS - 7);
   const results = await Promise.allSettled(selected.map(async source => {
     const found = await get(source.url, source);
     const items = indexEntries(found, source);
@@ -188,12 +209,19 @@ async function findCandidates(topic, previous, env, get, currentDay, checkBefore
     if (seen.has(item.url)) return false;
     seen.add(item.url);
     return !lastCheck.has(item.url) && rank(item.title, topic) >= 4 && (!item.date || currentDay >= item.date
-      && (Date.parse(currentDay) - Date.parse(item.date)) <= 7 * 86_400_000);
-  }).sort((a, b) => rank(b.title, topic) - rank(a.title, topic) || String(b.date || '').localeCompare(a.date || ''));
-  const tracked = previous.filter(item => item.checked_at <= checkBefore).flatMap(item => {
-    const source = sources.find(value => urlFor(item.url, value));
+      && (opportunityFocus(topic.focus) || (Date.parse(currentDay) - Date.parse(item.date)) <= 7 * 86_400_000));
+  }).sort((a, b) => {
+    const freshNotice = item => opportunityFocus(topic.focus) && item.date && Date.parse(currentDay) - Date.parse(item.date) <= 7 * 86_400_000;
+    return Number(!!freshNotice(b)) - Number(!!freshNotice(a)) || rank(b.title, topic) - rank(a.title, topic)
+      || String(b.date || '').localeCompare(a.date || '');
+  });
+  const tracked = previous.filter(item => item.checked_at <= checkBefore
+    || (opportunityFocus(topic.focus) && item.state === 'unverified')).flatMap(item => {
+    const discovery = JSON.parse(item.discovery);
+    const source = selected.find(value => value.url === discovery.index?.url && urlFor(item.url, value))
+      || selected.find(value => urlFor(item.url, value));
     if (!source) return [];
-    return [{ ...JSON.parse(item.discovery), url: item.url, source }];
+    return [{ ...discovery, url: item.url, source }];
   });
   const queued = [...fresh.slice(0, 2), ...tracked, ...fresh.slice(2)].slice(0, 3);
   return { candidates: queued, coverage };
@@ -204,16 +232,14 @@ function extractArticle(response, source) {
   const $ = cheerio.load(response.buffer.toString('utf8'));
   const meta = key => $('meta').filter((_, node) => ($(node).attr('name') || $(node).attr('property') || '').toLowerCase() === key)
     .first().attr('content');
-  const title = normalize(meta('articletitle') || meta('og:title') || $('h1').first().text(), 240);
+  const title = normalize(meta('articletitle') || $(source.titleSelector || 'h1').first().text() || meta('og:title'), 240);
   const statedDate = source.articleDate
-    ? $(source.articleDate).toArray().slice(0, 20).map(node => $(node).text().trim()).find(text => text.length <= 26 && dayFrom(text)) : null;
+    ? $(source.articleDate).toArray().slice(0, 20).map(node => $(node).text().trim()).find(text => text.length <= 180 && dayFrom(text)) : null;
   const published = dayFrom(meta('pubdate') || meta('article:published_time') || meta('datepublished')
     || $('time[datetime]').first().attr('datetime') || statedDate);
   const updated = dayFrom(meta('article:modified_time') || meta('datemodified'));
   const article = $(source.article || 'article, main, .TRS_Editor, .TRS_UEDITOR, .article-content').first();
-  const links = htmlLinks($, article.length && article.attr('id') ? '#' + article.attr('id') + ' a[href]'
-    : 'article a[href], main a[href], .TRS_Editor a[href], .TRS_UEDITOR a[href], .detailed-content a[href]',
-  source, response.url, true);
+  const links = htmlLinks($, article.find('a[href]'), source, response.url, true);
   article.find('script,style,noscript,iframe,nav,svg,form,footer').remove();
   // Omit incidental contact details when sending official evidence to the model.
   const body = normalize(article.text().replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email omitted]')
@@ -238,4 +264,4 @@ function extractPdfDetail(buffer) {
   });
 }
 
-module.exports = { catalog, fetchDocuments, findCandidates, extractArticle, extractPdfDetail, dayFrom, normalize, rank };
+module.exports = { catalog, fetchDocuments, findCandidates, extractArticle, extractPdfDetail, dayFrom, normalize, rank, opportunityFocus };

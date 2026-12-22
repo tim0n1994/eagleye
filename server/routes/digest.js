@@ -7,7 +7,7 @@
 
 const { getDB } = require('../db/connection');
 const { sendJSON, sendError, cacheGet, cacheSet } = require('./_shared');
-const { normalizeDigestDate, todayDigestDate } = require('../services/date-contract');
+const { normalizeDigestDate, todayDigestDate, previousDigestDate } = require('../services/date-contract');
 
 function register(routes) {
 
@@ -20,7 +20,17 @@ function register(routes) {
     const date = rawDate ? normalizeDigestDate(rawDate) : todayDigestDate();
     if (rawDate && !date) return sendError(res, 400, 'Invalid date: expected YYYY-MM-DD or YYYYMMDD');
 
-    // Get digest from daily_digests table or build on the fly
+    // The live feed may already be on the next day before its briefing is due.
+    if (parsed.query.latest === '1') {
+      const completedDate = previousDigestDate();
+      const digest = db.prepare(`
+        SELECT digest_date, headline, executive_summary, top_signals FROM daily_digests
+        WHERE digest_date <= ? AND headline IS NOT NULL AND headline <> ''
+        ORDER BY digest_date DESC LIMIT 1
+      `).get(date < completedDate ? date : completedDate);
+      return sendJSON(res, 200, { status: 'ok', date: digest?.digest_date || null, digest: digest || null });
+    }
+
     const digest = db.prepare('SELECT * FROM daily_digests WHERE digest_date = ?').get(date);
     
     // Get items for this date

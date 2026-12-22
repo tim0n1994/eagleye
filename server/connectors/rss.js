@@ -130,8 +130,8 @@ function fetchTimeoutMs() {
 }
 
 /** One native-fetch request (no retry) — rejects with the historical shapes. */
-async function fetchFeedOnce(url, { signal, headers }) {
-  const linked = linkSignals(signal, fetchTimeoutMs());
+async function fetchFeedOnce(url, { signal, headers, timeoutMs }) {
+  const linked = linkSignals(signal, timeoutMs ?? fetchTimeoutMs());
   try {
     const res = await fetch(url, { headers, signal: linked.signal, redirect: 'follow' });
     if (res.status === 304) {
@@ -157,9 +157,12 @@ async function fetchFeedOnce(url, { signal, headers }) {
  * (fetchSource's opts via connector.fetch) or the ambient fetch context.
  */
 function fetchFeedNative(url, { signal, headers, sleep, stats }) {
+  // One number for both the per-attempt idle timeout and the budget cost of
+  // a retry, so withFetchRetry reserves what an attempt can really take.
+  const timeoutMs = fetchTimeoutMs();
   return withFetchRetry(
-    ({ signal: attemptSignal }) => fetchFeedOnce(url, { signal: attemptSignal, headers }),
-    { signal, sleep, stats, label: url },
+    ({ signal: attemptSignal }) => fetchFeedOnce(url, { signal: attemptSignal, headers, timeoutMs }),
+    { signal, sleep, stats, requestCostMs: timeoutMs, label: url },
   );
 }
 

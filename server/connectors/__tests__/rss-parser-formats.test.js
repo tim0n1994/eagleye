@@ -1,5 +1,4 @@
 // @vitest-environment node
-/* global describe, it, expect, beforeEach, afterEach, vi */
 
 /**
  * Round 2 · ④ RSS 解析换 fast-xml-parser — 解析契约测试（RED 先行）
@@ -14,7 +13,7 @@
  *   R2 CDATA：title/description 的 CDATA 内容按字面保留（CDATA 内的标签不剥、
  *      实体不解码）；description 内 <img src> 抽进 source_payload.image。
  *   R3 Atom 1.0（无前缀）：entry 的 link[@href] / id / published / summary 映射。
- *   R4 D2 时间窗：40h 前的窗外条目仍被剔除（换解析器不得丢掉过滤）。
+ *   R4 完整订阅保留 40 小时前的条目和真实发布时间。
  *
  * 新契约（当前手写正则失败 → RED；fast-xml-parser 实现应通过）：
  *   N1 XML 实体解码：&amp; &lt; &gt; &quot; &apos; &#39; 出现在文本节点时解码为
@@ -27,7 +26,7 @@
  *
  * 时间基准（不依赖真实时钟）：now = 2026-10-20 01:00 Asia/Shanghai
  * （= 2026-10-19T17:00:00Z），digest = '20261020'；夹具 pubDate 相对 now 落在
- * 36h 抓取窗内 / 40h 窗外各一。vi.useFakeTimers({ toFake: ['Date'] }) 钉死时钟，
+ * 当前时间之前 1 小时和 40 小时。vi.useFakeTimers({ toFake: ['Date'] }) 钉死时钟，
  * 真实 timer 队列不受影响。
  */
 
@@ -48,7 +47,7 @@ const HOUR = 3600e3;
 const NOW = Date.UTC(2026, 9, 19, 17, 0, 0); // 2026-10-20 01:00 Asia/Shanghai
 const DIGEST = '20261020';
 const T_IN = NOW - HOUR;       // 2026-10-19T16:00:00Z —— 36h 窗内
-const T_OLD = NOW - 40 * HOUR; // 窗外（D2 应剔除）
+const T_OLD = NOW - 40 * HOUR; // 超过普通新闻的 36 小时窗口
 
 const pubRss = (t) => new Date(t).toUTCString();
 const pubIso = (t) => new Date(t).toISOString();
@@ -166,7 +165,7 @@ const ATOM_PLAIN = `<?xml version="1.0" encoding="utf-8"?>
 </feed>`;
 
 // N5：混合格式 —— 同一 channel 里基线 / 属性 item / content:encoded 共存，
-// 外加一条 40h 窗外条目验证 D2 过滤仍在（R4）。
+// 同时验证 40 小时前的订阅条目仍可补收（R4）。
 const RSS20_MIXED = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><channel><title>Mixed</title><link>https://ex.com/</link><description>mock</description>
   <item><title>mixed plain</title><link>https://ex.com/m1</link><pubDate>${pubRss(T_IN)}</pubDate><description>m1</description></item>
@@ -303,7 +302,7 @@ describe('Round2 ④ RSS parsing — new contracts (RED on current regex parser)
     expect(it.original_summary).toBe('prefixed summary');
   });
 
-  it('N5+R4: mixed-format channel parses every variant and still drops out-of-window items', () => {
+  it('N5+R4: mixed-format channel parses every variant and preserves older entries with their original dates', () => {
     const conn = newConnector(db);
     const r = parseQuiet(conn, RSS20_MIXED);
     expectNoErr(r, '混合夹具不得抛错');
@@ -312,7 +311,9 @@ describe('Round2 ④ RSS parsing — new contracts (RED on current regex parser)
     expect(urls, '三条窗内变体条目都必须保留（got: ' + JSON.stringify(urls) + '）').toContain('https://ex.com/m1');
     expect(urls).toContain('https://ex.com/m2');
     expect(urls).toContain('https://ex.com/m3');
-    expect(urls, '40h 前的窗外条目必须剔除（D2 不得因换解析器而丢失）').not.toContain('https://ex.com/stale');
+    expect(urls).toHaveLength(4);
+    const older = r.items.find(i => i.canonical_url === 'https://ex.com/stale');
+    expect(older.published_at).toBe(new Date(T_OLD).toISOString());
     const m2 = r.items.find((i) => i.canonical_url === 'https://ex.com/m2');
     expect(m2.title, '带属性 item 的实体也必须解码').toBe('mixed & attr');
     const m3 = r.items.find((i) => i.canonical_url === 'https://ex.com/m3');

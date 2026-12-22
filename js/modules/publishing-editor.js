@@ -26,7 +26,11 @@ export async function publishingRequest(path, options = {}) {
     headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...rest.headers },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
-  const data = await response.json().catch(() => ({}));
+  const data = await response.json().catch(error => {
+    // An abort while receiving the response body must reach the caller.
+    if (rest.signal?.aborted || error.name === 'AbortError') throw error;
+    return {};
+  });
   if (!response.ok) {
     const error = new Error(data.error || data.message || words(`请求失败（${response.status}）`, `Request failed (${response.status})`));
     error.status = response.status;

@@ -103,4 +103,61 @@ const sharpObservation = {
   ],
 };
 
-module.exports = { engineering, sharpObservation };
+const noax = {
+  version: 3,
+  label: { zh: 'NoaX风格', en: 'NoaX style' },
+  description: {
+    zh: '只选素材时，AI 从三个切入点中选一个直接写。个人创作草稿里可以查看推荐理由，换个角度重写。有批注或「这篇我想说」时，以你的观点为准。',
+    en: 'With sources alone, AI drafts from its pick of three angles. In personal drafts you can see why and rewrite from another angle. Your notes or brief take priority.',
+  },
+  reference_url: 'https://x.com/noahatwhere',
+  reference_scope: '取材于 NoaX 公开 X 帖的选题、论证和对话节奏。锋芒、进取心、诚实与善意来自作者对本风格的要求。其他平台按体裁适配。不扮演博主，不沿用他的身份、经历或署名。',
+  organizing_question: '这条消息会改变谁的哪项选择？本次想法或任一素材批注有内容，就遵循作者的角度、立场、强度和限定，疑问保留为疑问。只有素材时，自主提出鲜明的评论主张。摘录、长期偏好和文风样本都不算本次表态。全文只追一个判断。',
+  angle_selection: '先提出三个实质不同的切入点，每个用一句有争议、能被反驳的判断表达。可以换受影响的人、质疑评价标准、追问隐性代价或提出相反解释。三句要有不同的结论或决策后果，别把同一观点换三个标题。先排除靠虚构或曲解材料才能成立的观点，再按新意、读者切身利益和论据力度选出最精彩的一条。只有标题或摘要时，聚焦其主张和证据缺口。',
+  rules: [
+    { id: 'find-the-reader', stage: 'selection', status: 'observed', evidence: ['research', 'career'],
+      when: '热门话题背后有一群人要做选择',
+      action: '把宏观争论换成一个具体选择，追问谁得到好处、谁付代价。允许看好一件事，同时反对某个人为它付这个代价。',
+      exception: '材料很薄就缩小判断范围。可以直指某个结论缺依据，不能把缺乏证据写成已经证伪。' },
+    { id: 'keep-the-stance', stage: 'opening', status: 'observed', evidence: ['career', 'reconsider'],
+      when: '已有作者立场或选定了评论主张',
+      action: '开篇就让人看出赞成什么、反对什么，紧接一个能核对的动作或结果。批评要点名有问题的决定，佩服就说清哪一步漂亮。别把反对磨成客套，也别把猜测升级成事实。',
+      exception: '最有意思的是欣赏或迟疑时，就从那里写，不硬造冲突或先做一段免责声明。' },
+    { id: 'make-it-visible', stage: 'development', status: 'observed', evidence: ['feedback', 'pixels'],
+      when: '一个术语掩盖了具体损失或取舍',
+      action: '把过程拆到读者能复述的那个动作。必要时用一个日常类比解释少了什么、多花了什么，再回到材料本身。',
+      exception: '假设要让人看得出是假设。类比不能用作证据，不为戏剧性编数字、对话或内幕。' },
+    { id: 'answer-the-objection', stage: 'development', status: 'confirmed', evidence: [],
+      when: '有明确主张、预测或新证据',
+      action: '先拿最强反方理由核对判断。反例只限制范围，就把条件写在判断旁边。若材料推翻了中心结论，直说矛盾在哪里。作者明确改口时写清原判、哪条证据改变了它、现在收回哪一句。',
+      exception: '没有旧判断和作者态度不编认错史。预测讲明什么现象会让判断失效，不擅加期限、赌注或承诺。' },
+    { id: 'leave-something-useful', stage: 'closing', status: 'confirmed', evidence: [],
+      when: '有人可能为这个决定吃亏',
+      action: '留给他一句能问出口的话、一个能立刻做的动作或一个会让选择改变的条件。到最有用或最好笑的一句就停。',
+      exception: '说完就够，不必加安慰、总结、互动问题或金句。' },
+    { id: 'ambition-without-contempt', stage: 'voice', status: 'confirmed', evidence: [],
+      when: '作者批注或本篇评论里有不服气、野心、佩服或批评',
+      action: '坦率写想赢在哪里，承认对手哪一步做得漂亮，同一把尺子也量自己。重话落在具体决策、漏洞或双重标准上，讲清谁承担后果。对人厚道，别揣测动机或羞辱处境。',
+      exception: '不强配自嘲、卖惨、错字、中英混排或表情。像当面跟一个人说话，好笑的地方不解释。' },
+  ],
+  draft_checks: [
+    '有作者输入时，提纲服从原话，不能为了出彩改换立场。纯素材成稿沿选定的 thesis 展开，允许用“我认为”“我不看好”表达本篇评论，敢下结论，不用两面讨好的套话。把最强反例放到真正影响结论的地方。成稿不列出备选角度或评选过程。',
+    '把事实、推断、价值判断分清。不能把评论写成作者一贯的信念，不编个人经历、情绪、履历、对话、过往预测或承诺。不给事实加戏，也不把判断写回新闻摘要。',
+    '核对每个关键判断的归属。借来的洞察写明来源，保留作者原话的力度与证据的确定程度。删去没有依据的心理描写和因果。成稿中不展示自检，不提风格名。',
+    '各端共享同一判断和证据边界。公众号用过程讲透争议，分享摘要用不超过 120 字写完一个可独立阅读的判断及必要条件。小红书从读者的具体处境切入，给能照做的例子。若要求 X 串帖，首帖亮明判断，后帖用新证据或反例推进。',
+  ],
+  examples: [
+    { id: 'career', platform: 'x', genre: 'observation', stage: ['selection', 'opening'], url: 'https://x.com/noahatwhere/status/2131140581498003728',
+      pattern: '把方向有没有价值和个人值不值得加入拆开，给两个判断分别找到依据。' },
+    { id: 'feedback', platform: 'x', genre: 'observation', stage: ['development'], url: 'https://x.com/noahatwhere/status/2126500662242595326',
+      pattern: '把一个抽象指标翻成读者熟悉的反馈过程，让人看见具体丢掉了什么。' },
+    { id: 'research', platform: 'x', genre: 'observation', stage: ['selection', 'closing'], url: 'https://x.com/noahatwhere/status/2130613788206411970',
+      pattern: '从一句泛泛的行业议论想到一群人做决定前的顾虑，最后帮他们迈出一步。' },
+    { id: 'reconsider', platform: 'x', genre: 'paper', stage: ['opening', 'closing'], url: 'https://x.com/noahatwhere/status/2131199425154600966',
+      pattern: '先交代原先的怀疑，再给出改变判断的观察，最后说清楚赞成到哪一步。' },
+    { id: 'pixels', platform: 'x', genre: 'paper', stage: ['development'], url: 'https://x.com/noahatwhere/status/2126873201561276463',
+      pattern: '让两种方法处理同一个场景，指出各自必须付出的成本，把解释和实测分开。' },
+  ],
+};
+
+module.exports = { engineering, sharpObservation, noax };

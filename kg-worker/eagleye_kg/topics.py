@@ -5,11 +5,12 @@ import sqlite3
 import time
 from collections import Counter, defaultdict
 
+from .db import begin_write
 from .features import upsert_edge
 from .pipeline import create_run, finish_run
 from .selection import fair_items, resolve_sources
 from .text import content_hash, slugify, stable_id
-from .vectors import HASH_VECTOR_DIM, HASH_VECTOR_MODEL, feature_terms, hash_vector
+from .vectors import HASH_VECTOR_MODEL, feature_terms, hash_vector, vector_row, write_vectors
 
 
 DYNAMIC_TOPIC_VERSION = "dynamic-topic-lite-0.1"
@@ -155,7 +156,7 @@ KNOWN_DYNAMIC_LABELS = {
 # The stage produces two outputs per selected item, and an item is done only
 # when it has BOTH:
 #   * the semantic-lite vector for HASH_VECTOR_MODEL — written unconditionally
-#     for every selected item (upsert_item_vector in discover_topics);
+#     for every selected item (prepare_topic_vector in discover_topics);
 #   * a dynamic-topic assignment — written only for groups that pass
 #     should_keep_group(min_items).
 # R3.1 ruling C (Q5): the vector alone used to be the done marker, which
@@ -305,17 +306,9 @@ def should_keep_group(group: dict, min_items: int) -> bool:
     return True
 
 
-def upsert_item_vector(conn: sqlite3.Connection, item: sqlite3.Row, terms: list[str]) -> None:
-    vector = hash_vector(terms)
+def prepare_topic_vector(item: sqlite3.Row, terms: list[str]) -> tuple:
     chash = content_hash(item["title"], item["original_summary"], item["content_text"], item["canonical_url"], HASH_VECTOR_MODEL)
-    conn.execute(
-        """
-        INSERT OR REPLACE INTO item_vectors
-          (item_id, vector_type, model_name, dimension, vector_json, content_hash)
-        VALUES (?, 'semantic-lite', ?, ?, ?, ?)
-        """,
-        (item["id"], HASH_VECTOR_MODEL, HASH_VECTOR_DIM, json.dumps(vector, separators=(",", ":")), chash),
-    )
+    return vector_row(item["id"], "semantic-lite", HASH_VECTOR_MODEL, hash_vector(terms), chash)
 
 
 def upsert_dynamic_topic(
@@ -476,7 +469,7 @@ def discover_topics(conn: sqlite3.Connection, sources: list[str] | None = None, 
                 parsed_keywords = []
             extra_terms = [str(row["label"]) for row in tags[:12]] + [str(row["canonical_name"]) for row in entities[:8]]
             terms = feature_terms("\n".join([item["title"] or "", item["original_summary"] or "", item["content_text"] or ""]), [*parsed_keywords[:20], *extra_terms])
-            prepared_vectors.append((item, terms))
+            prepared_vectors.append(prepare_topic_vector(item, terms))
             metrics["processed"] += 1
 
             for key, label, kind, confidence in candidate_keys(item, tags, entities):
@@ -493,8 +486,8 @@ def discover_topics(conn: sqlite3.Connection, sources: list[str] | None = None, 
 
         metrics["timings"]["group_seconds"] = round(time.monotonic() - phase_start, 3)
         phase_start = time.monotonic()
-        conn.execute("BEGIN IMMEDIATE")
-        if conn.execute("PRAGMA data_version").fetchone()[0] != prepared_version:
+
+        def revalidate_inputs() -> None:
             current_items = load_items_for_topics(conn, chosen_sources, limit, pending=pending, order=order)
             current_ids = [str(item["id"]) for item in current_items]
             current_fingerprint = topic_input_fingerprint(
@@ -503,12 +496,22 @@ def discover_topics(conn: sqlite3.Connection, sources: list[str] | None = None, 
             if current_fingerprint != prepared_fingerprint:
                 metrics["retryable"] = True
                 raise RuntimeError("KG topic inputs changed during preparation; retry this run")
+
+        # Check a coherent read snapshot first. A second commit during the
+        # handoff still requires the original, writer-protected revalidation.
+        conn.execute("BEGIN")
+        checked_version = conn.execute("PRAGMA data_version").fetchone()[0]
+        if checked_version != prepared_version:
+            revalidate_inputs()
+        conn.commit()
+        begin_write(conn, metrics)
+        if conn.execute("PRAGMA data_version").fetchone()[0] != checked_version:
+            revalidate_inputs()
         affected_topics = reset_semantic_lite_topics(conn, item_ids)
         ensure_no_stable_dynamic_topic(conn)
         assigned_item_ids: set[str] = set()
-        for item, terms in prepared_vectors:
-            upsert_item_vector(conn, item, terms)
-            metrics["vectors"] += 1
+        write_vectors(conn, prepared_vectors)
+        metrics["vectors"] = len(prepared_vectors)
 
         for key, group in groups.items():
             item_count = len(group["items"])

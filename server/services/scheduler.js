@@ -2,11 +2,14 @@
 
 const { getValue, setValue } = require('../db/user-data');
 const { getSwitches } = require('../services/runtime-switches');
+const { previousDigestDate } = require('./date-contract');
 const CONFIG_KEY = 'scheduler_config';
 const TICK_MS = 60 * 1000;
 const DEFAULTS = { enabled: false, time: '04:00', task: 'pipeline' };
 const ENQUEUE_RETRY_MS = 5 * 60 * 1000;
 const MAX_ENQUEUE_ATTEMPTS = 3;
+const WEEK_MS = 7 * 86400000;
+const GRAPH_RETRY_MS = [3600000, 6 * 3600000];
 const TASK_REQUIRED_SWITCHES = {
   pipeline: ['collect', 'enrich', 'digest'],
   rescore: ['enrich'],
@@ -149,8 +152,7 @@ function shouldFire(cfg, now = new Date()) {
   return true;
 }
 
-async function fire(cfg) {
-  const now = new Date();
+async function fire(cfg, params, now) {
   const attempt = {
     last_attempt: now.toISOString(),
     attempt_count: attemptIsToday(cfg, now) ? cfg.attempt_count + 1 : 1,
@@ -163,7 +165,7 @@ async function fire(cfg) {
     const { runJob, JOB_TYPES } = require('./jobs');
     const taskType = cfg.task === 'rescore' ? JOB_TYPES.RESCORE_ALL
       : cfg.task === 'digest' ? JOB_TYPES.BUILD_DIGEST : JOB_TYPES.FULL_PIPELINE;
-    id = await runJob(taskType, {});
+    id = await runJob(taskType, params);
     if (typeof id !== 'string' || !id) throw new Error('Scheduler could not create a background job');
   } catch (err) {
     saveConfig({ ...attempt, last_outcome: 'enqueue_failed', last_error: err.message });
@@ -172,6 +174,71 @@ async function fire(cfg) {
   }
   saveConfig({ ...attempt, lastRun: nowLocalStamp(now), last_job_id: id, last_outcome: 'queued' });
   return id;
+}
+
+// Keep the due date as a stable cycle ID until the job reaches a terminal
+// outcome. Recording it in the job insert also covers a restart during enqueue.
+function weeklyGraphParams(db, type) {
+  const key = `${type}_next_due`;
+  const due = getValue(key);
+  const now = Date.now();
+  if (!due) {
+    setValue(key, new Date(now + WEEK_MS).toISOString());
+    return null;
+  }
+  if (Date.parse(due) > now) return null;
+
+  const last = db.prepare(`
+    SELECT status, unixepoch(COALESCE(completed_at, started_at, created_at)) * 1000 AS finished,
+           json_extract(params, '$.weeklyAttempt') AS attempt
+    FROM background_jobs
+    WHERE job_type = ? AND (
+      json_extract(params, '$.weeklyDue') = ?
+      OR (status = 'completed' AND created_at >= datetime(?) AND json_extract(params, '$.date') IS NULL)
+    )
+    ORDER BY created_at DESC, rowid DESC LIMIT 1
+  `).get(type, due, due);
+  if (!last) return { weeklyDue: due, weeklyAttempt: 1 };
+  if (!JOB_STATUS_OUTCOMES[last.status]) return null;
+  const retryDelay = GRAPH_RETRY_MS[last.attempt - 1];
+  if (last.status === 'failed' && retryDelay) {
+    if (now < last.finished + retryDelay) return null;
+    return { weeklyDue: due, weeklyAttempt: last.attempt + 1 };
+  }
+  // Respect explicit cancellation and cap failed rebuilds at three per cycle.
+  setValue(key, new Date(now + WEEK_MS).toISOString());
+  return null;
+}
+
+// Derive the next run from the last durable outcome, including after a restart.
+// A full batch yields to the next minute. Only a drained queue waits an hour.
+function nextSignalBackfill(db) {
+  const last = db.prepare(`
+    SELECT status, unixepoch(COALESCE(completed_at, created_at)) * 1000 AS finished,
+           json_extract(params, '$.retry') AS retry, json_extract(params, '$.limit') AS batch_size,
+           CASE WHEN json_valid(result) THEN json_extract(result, '$.scored') END AS scored
+    FROM background_jobs
+    WHERE job_type = 'score-signals' AND json_valid(params) AND json_extract(params, '$.backfillRecent') = 1
+    ORDER BY rowid DESC LIMIT 1
+  `).get();
+  const params = { backfillRecent: true, limit: 100 };
+  if (!last) return params;
+  if (last.status === 'failed') {
+    const retry = Math.min(last.retry || 0, 2);
+    const delay = [5, 15, 60][retry] * 60000;
+    return Date.now() - last.finished >= delay ? { ...params, retry: retry + 1 } : null;
+  }
+  if (last.status === 'completed' && last.batch_size > 0 && last.scored >= last.batch_size) return params;
+  if (Date.now() - last.finished >= 3600000) return params;
+  // A translation batch may finish just after an idle scan. Don't wait for
+  // another hourly cycle before making those new articles available.
+  if (last.status === 'completed' && db.prepare(`
+    SELECT 1 FROM (
+      SELECT completed_at, result FROM background_jobs
+      WHERE job_type = 'translate-backfill' AND status = 'completed' ORDER BY rowid DESC LIMIT 1
+    ) WHERE unixepoch(completed_at) * 1000 > ? AND json_valid(result) AND json_extract(result, '$.translated') > 0
+  `).get(last.finished)) return params;
+  return null;
 }
 
 // Due times are durable. A restart resumes overdue collection without replaying
@@ -193,12 +260,9 @@ async function tickIndependent(cfg) {
   const maintenanceBusy = db.prepare("SELECT 1 FROM background_jobs WHERE status IN ('queued','running') AND job_type IN ('enrich-items','translate-backfill','full-pipeline','build-topic-graph','build-tag-hierarchy','kg-drain') LIMIT 1").get();
   if (switches.graph && !maintenanceBusy) {
     for (const type of [JOB_TYPES.BUILD_TOPIC_GRAPH, JOB_TYPES.BUILD_TAG_HIERARCHY]) {
-      const key = `${type}_next_due`;
-      const due = getValue(key);
-      if (!due) { setValue(key, new Date(Date.now() + 7 * 86400000).toISOString()); continue; }
-      if (due > new Date().toISOString()) continue;
-      const id = await runJob(type, {});
-      if (id) setValue(key, new Date(Date.now() + 7 * 86400000).toISOString());
+      const params = weeklyGraphParams(db, type);
+      if (!params) continue;
+      await runJob(type, params);
       return;
     }
   }
@@ -209,6 +273,14 @@ async function tickIndependent(cfg) {
   if (switches.translate && !busy && next <= new Date().toISOString()) {
     const id = await runJob(JOB_TYPES.TRANSLATE_BACKFILL, { batchSize: 50 });
     if (id) setValue('translation_next_due', new Date(Date.now() + 3600000).toISOString());
+    return;
+  }
+  // The summary backlog can be empty while the personal feed has no scores.
+  // Let translation finish first, then fill gaps without another model call.
+  if (switches.enrich && process.env.ENABLE_SIGNAL_SCORING !== 'false' && !maintenanceBusy
+      && !db.prepare("SELECT 1 FROM background_jobs WHERE status IN ('queued','running') AND job_type IN ('score-signals','rescore-all') LIMIT 1").get()) {
+    const params = nextSignalBackfill(db);
+    if (params) await runJob(JOB_TYPES.SCORE_SIGNALS, params);
   }
 }
 
@@ -218,7 +290,8 @@ async function tick() {
     _firing = true;
     const cfg = getConfig();
     await tickIndependent(cfg);
-    if (!shouldFire(cfg)) return;
+    const now = new Date();
+    if (!shouldFire(cfg, now)) return;
     const required = TASK_REQUIRED_SWITCHES[cfg.task] || [];
     const switches = getSwitches();
     const paused = required.filter(key => switches[key] === false);
@@ -232,8 +305,23 @@ async function tick() {
       return;
     }
     _lastPauseKey = null;
+    const params = {};
+    if (cfg.task === 'digest') {
+      const db = require('../db/connection').getDB();
+      // The scheduled run belongs to today, but only yesterday's local
+      // calendar day has finished collecting. Persist that date for retries.
+      params.date = previousDigestDate(now);
+      const { getDigestCandidates } = require('./llm-digest');
+      if (!getDigestCandidates(db, params.date).length) {
+        if (cfg.last_outcome !== 'waiting_for_items') {
+          saveConfig({ last_job_id: null, last_outcome: 'waiting_for_items', last_error: null });
+          console.info(`[scheduler] Waiting for eligible digest items for ${params.date}`);
+        }
+        return;
+      }
+    }
     _firing = true;
-    await fire(cfg);
+    await fire(cfg, params, now);
   } catch (err) {
     console.warn(`[scheduler] tick error: ${err.message}`);
   } finally { _firing = false; }

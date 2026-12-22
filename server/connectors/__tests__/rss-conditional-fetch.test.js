@@ -1,11 +1,10 @@
 // @vitest-environment node
-/* global describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi */
 
 /**
  * Round 2 · ③ RSS 条件请求（ETag / Last-Modified + 304）— 契约测试（RED 先行）
  *
  * 所有权：server/connectors/rss.js。契约（开关 RSS_CONDITIONAL，默认开）：
- *   C1 默认开：首次抓取收到 ETag（或 Last-Modified）后持久保存；后续抓取
+ *   C1 默认开：抓取成功并完成整批保存后才提交 ETag 或 Last-Modified；后续抓取
  *      回发 If-None-Match（或 If-Modified-Since）。“持久”以跨 connector 实例
  *      与跨模块图（每轮抓取都是新进程语义）验证 —— 状态必须存到进程外可见处
  *      （惯例：user_data 全全局域单键 JSON，参考 scheduler_config）。
@@ -21,9 +20,7 @@
  * rss.js 内部走 utils.fetchURL、原生 fetch 还是 http.request，都会真连本 server，
  * 断言点只在 server 侧观测到的请求头 —— 不绑定实现选型。
  *
- * 时间基准（不依赖真实时钟）：now = 2026-10-20 01:00 Asia/Shanghai
- * （= 2026-10-19T17:00:00Z），digest = '20261020'；feed 夹具 pubDate 落在 36h
- * 窗内。vi.useFakeTimers({ toFake: ['Date'] }) 只替换 Date，真 socket 不受影响。
+ * 固定样本的发布时间，主机请求间隔使用正常流动的系统时钟。
  */
 
 process.env.TZ = 'Asia/Shanghai';
@@ -33,7 +30,7 @@ const path = require('path');
 const vm = require('vm');
 const http = require('http');
 const Database = require('better-sqlite3');
-const { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } = globalThis;
+const { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } = globalThis;
 
 const dateContract = require('../../services/date-contract');
 const utils = require('../../services/utils');
@@ -115,7 +112,7 @@ function buildHarness(db, env = {}) {
       console: { log() {}, warn() {}, error() {} },
       URL,
       fetch: globalThis.fetch, // GREEN 阶段 rss.js 若直接用原生 fetch，同样真连本地 server
-      Date: globalThis.Date,   // vi 假时钟
+      Date: globalThis.Date,
       AbortController: globalThis.AbortController,
       setTimeout,
       clearTimeout,
@@ -143,7 +140,11 @@ async function fetchRound(db, slug, env) {
   const { RSSConnector } = buildHarness(db, env).load('connectors/rss.js');
   const conn = new RSSConnector(slug);
   try {
-    return { err: null, items: await conn.fetch(DIGEST) };
+    const stats = {};
+    const items = await conn.fetch(DIGEST, { stats });
+    // 模拟调用方在整批保存成功后提交，解析本身不能改变下一次请求头。
+    for (const commit of stats.commitValidators || []) commit();
+    return { err: null, items };
   } catch (e) {
     return { err: e };
   }
@@ -164,7 +165,6 @@ describe('Round2 ③ RSS conditional requests (ETag / Last-Modified / 304 / RSS_
     await new Promise((resolve) => feedServer.server.close(resolve));
   });
   beforeEach(() => {
-    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
     feedServer.state.requests.length = 0; // 每用例隔离 server 侧观测（server 本身复用）
     db = new Database(':memory:');
     db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations/001_initial_schema.sql'), 'utf8'));
@@ -178,7 +178,6 @@ describe('Round2 ③ RSS conditional requests (ETag / Last-Modified / 304 / RSS_
   });
   afterEach(() => {
     db.close();
-    vi.useRealTimers();
   });
 
   it('C1: default-on — second round replays the stored ETag as If-None-Match (across a fresh connector/module graph)', async () => {

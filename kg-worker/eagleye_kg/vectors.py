@@ -8,6 +8,7 @@ import sqlite3
 import time
 from collections import Counter
 
+from .db import begin_write
 from .pipeline import create_run, finish_run
 from .selection import fair_items, resolve_sources, hash_inputs
 from .text import content_hash, tokenize
@@ -22,19 +23,22 @@ HASH_EMBED_VECTOR_TYPE = "semantic-hash"
 
 def load_vector_items(conn: sqlite3.Connection, sources: list[str], limit: int,
                       model_name: str, vector_type: str, max_chars: int, force: bool,
-                      order: str | None = None) -> list[sqlite3.Row]:
-    conn.create_function("kg_vector_hash", 4, lambda *parts: hash_inputs(*parts, model_name, str(max_chars)), deterministic=True)
-    conn.create_function("kg_target_model", 0, lambda: model_name, deterministic=True)
-    conn.create_function("kg_target_type", 0, lambda: vector_type, deterministic=True)
-    completed_by_source = dict(conn.execute("""SELECT s.slug, COUNT(*) FROM item_vectors v
+                      order: str | None = None, *, alternative: tuple[str, str] | None = None) -> list[sqlite3.Row]:
+    models = [(vector_type, model_name)]
+    if alternative:
+        models.append(alternative)
+    model_filter = "(" + " OR ".join("(v.vector_type = ? AND v.model_name = ?)" for _ in models) + ")"
+    params = tuple(value for pair in models for value in pair)
+    completed_count = "COUNT(DISTINCT v.item_id)" if alternative else "COUNT(*)"
+    completed_by_source = dict(conn.execute(f"""SELECT s.slug, {completed_count} FROM item_vectors v
         JOIN information_items i ON i.id = v.item_id JOIN sources s ON s.id = i.source_id
-        WHERE v.model_name = ? AND v.vector_type = ? GROUP BY s.slug""", (model_name, vector_type)))
+        WHERE i.duplicate_of IS NULL AND {model_filter} GROUP BY s.slug""", params))
     conn.create_function("kg_vectors_done", 1, lambda slug: completed_by_source.get(slug, 0), deterministic=True)
-    pending = """NOT EXISTS (SELECT 1 FROM item_vectors v WHERE v.item_id = i.id
-                 AND v.model_name = kg_target_model() AND v.vector_type = kg_target_type()
-                 AND v.content_hash = kg_vector_hash(CAST(i.title AS BLOB), CAST(i.original_summary AS BLOB),
-                     CAST(i.content_text AS BLOB), CAST(i.canonical_url AS BLOB)))"""
-    return fair_items(conn, sources, limit, pending="1=1" if force else pending,
+    conn.create_function("kg_vector_hash", 5, lambda *parts: hash_inputs(*parts, str(max_chars)), deterministic=True)
+    pending = f"""NOT EXISTS (SELECT 1 FROM item_vectors v WHERE v.item_id = i.id AND {model_filter}
+                  AND v.content_hash = kg_vector_hash(CAST(i.title AS BLOB), CAST(i.original_summary AS BLOB),
+                      CAST(i.content_text AS BLOB), CAST(i.canonical_url AS BLOB), v.model_name))"""
+    return fair_items(conn, sources, limit, pending="1=1" if force else pending, params=() if force else params,
                       completed="kg_vectors_done(s.slug)", order=order)
 
 
@@ -75,28 +79,18 @@ def item_embedding_text(item: sqlite3.Row, max_chars: int = 1200) -> str:
     return text[:max_chars]
 
 
-def upsert_dense_vector(
-    conn: sqlite3.Connection,
-    item_id: str,
-    vector_type: str,
-    model_name: str,
-    vector: list[float],
-    content_hash_value: str,
-) -> None:
-    conn.execute(
+def vector_row(item_id: str, vector_type: str, model_name: str, vector, chash: str) -> tuple:
+    encoded = json.dumps([round(float(value), 6) for value in vector], separators=(",", ":"))
+    return (item_id, vector_type, model_name, len(vector), encoded, chash)
+
+
+def write_vectors(conn: sqlite3.Connection, rows: list[tuple]) -> None:
+    conn.executemany(
         """
         INSERT OR REPLACE INTO item_vectors
           (item_id, vector_type, model_name, dimension, vector_json, content_hash)
         VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        (
-            item_id,
-            vector_type,
-            model_name,
-            len(vector),
-            json.dumps([round(float(value), 6) for value in vector], separators=(",", ":")),
-            content_hash_value,
-        ),
+        """, rows,
     )
 
 
@@ -109,6 +103,7 @@ def embed_hash(
     max_chars: int = 1200,
     fallback_reason: str | None = None,
     order: str | None = None,
+    *, alternative_model: str | None = None,
 ) -> dict:
     chosen_sources = resolve_sources(conn, sources)
     run_id = create_run(
@@ -143,12 +138,14 @@ def embed_hash(
 
     try:
         items = load_vector_items(conn, chosen_sources, limit, HASH_VECTOR_MODEL, HASH_EMBED_VECTOR_TYPE,
-                                  max_chars, force, order=order)
+                                  max_chars, force, order=order,
+                                  alternative=(FASTEMBED_VECTOR_TYPE, alternative_model) if alternative_model else None)
         metrics["total"] = len(items)
         metrics["selection"] = "source-balanced-model-gaps" if not force else "source-balanced-force"
         metrics["by_source"] = dict(Counter(item["source_slug"] for item in items))
         for index in range(0, len(items), batch_size):
             batch = items[index : index + batch_size]
+            rows = []
             for item in batch:
                 text = item_embedding_text(item, max_chars=max_chars)
                 chash = content_hash(
@@ -172,17 +169,14 @@ def embed_hash(
                         metrics["processed"] += 1
                         metrics["skipped"] += 1
                         continue
-                upsert_dense_vector(
-                    conn,
-                    str(item["id"]),
-                    HASH_EMBED_VECTOR_TYPE,
-                    HASH_VECTOR_MODEL,
-                    hash_vector(feature_terms(text)),
-                    chash,
-                )
-                metrics["processed"] += 1
-                metrics["vectors"] += 1
-            conn.commit()
+                rows.append(vector_row(str(item["id"]), HASH_EMBED_VECTOR_TYPE, HASH_VECTOR_MODEL,
+                                       hash_vector(feature_terms(text)), chash))
+            if rows:
+                with conn:
+                    begin_write(conn, metrics)
+                    write_vectors(conn, rows)
+            metrics["processed"] += len(rows)
+            metrics["vectors"] += len(rows)
             print(
                 json.dumps(
                     {
@@ -223,12 +217,15 @@ def embed_fastembed(
     if backend == "hash":
         return embed_hash(conn, sources, limit, batch_size, force, max_chars, order=order)
 
+    def fallback(reason: str) -> dict:
+        return embed_hash(conn, sources, limit, batch_size, force, max_chars, reason,
+                          order=order, alternative_model=model_name)
+
     try:
         from fastembed import TextEmbedding
     except Exception as exc:
         if backend == "auto":
-            return embed_hash(conn, sources, limit, batch_size, force, max_chars,
-                              f"fastembed import failed: {exc}", order=order)
+            return fallback(f"fastembed import failed: {exc}")
         raise RuntimeError("fastembed is not installed; run `uv sync --project kg-worker` first") from exc
 
     chosen_sources = resolve_sources(conn, sources)
@@ -253,7 +250,8 @@ def embed_fastembed(
     metrics = {"run_id": run_id, "processed": 0, "vectors": 0, "skipped": 0, "total": 0, "model": model_name}
     try:
         items = load_vector_items(conn, chosen_sources, limit, model_name, FASTEMBED_VECTOR_TYPE,
-                                  max_chars, force, order=order)
+                                  max_chars, force, order=order,
+                                  alternative=(HASH_EMBED_VECTOR_TYPE, HASH_VECTOR_MODEL) if backend == "auto" else None)
         metrics["total"] = len(items)
         metrics["selection"] = "source-balanced-model-gaps" if not force else "source-balanced-force"
         metrics["by_source"] = dict(Counter(item["source_slug"] for item in items))
@@ -277,7 +275,7 @@ def embed_fastembed(
                     ),
                     flush=True,
                 )
-                return embed_hash(conn, sources, limit, batch_size, force, max_chars, str(exc), order=order)
+                return fallback(str(exc))
             raise
 
         for index in range(0, len(items), batch_size):
@@ -324,20 +322,16 @@ def embed_fastembed(
                         ),
                         flush=True,
                     )
-                    return embed_hash(conn, sources, limit, batch_size, force, max_chars, str(exc), order=order)
+                    return fallback(str(exc))
                 raise
-            for (item, _, chash), vector in zip(to_embed, vectors):
-                upsert_dense_vector(
-                    conn,
-                    str(item["id"]),
-                    FASTEMBED_VECTOR_TYPE,
-                    model_name,
-                    [float(value) for value in vector],
-                    chash,
-                )
-                metrics["processed"] += 1
-                metrics["vectors"] += 1
-            conn.commit()
+            rows = [vector_row(str(item["id"]), FASTEMBED_VECTOR_TYPE, model_name, vector, chash)
+                    for (item, _, chash), vector in zip(to_embed, vectors, strict=True)]
+            if rows:
+                with conn:
+                    begin_write(conn, metrics)
+                    write_vectors(conn, rows)
+            metrics["processed"] += len(rows)
+            metrics["vectors"] += len(rows)
             print(
                 json.dumps(
                     {

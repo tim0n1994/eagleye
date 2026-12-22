@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from dataclasses import dataclass
 
 from .config import EXTRACTOR_VERSION
 from .text import domain_from_url, parse_json, slugify, stable_id, tokenize
@@ -376,7 +377,15 @@ def upsert_edge(
     )
 
 
-def extract_item(conn: sqlite3.Connection, item: sqlite3.Row, taxonomy: list[sqlite3.Row], run_id: str) -> dict:
+@dataclass
+class PreparedFeatures:
+    feature_row: tuple
+    tags: list[tuple[str, str, str, float, str]]
+    topic: tuple[str, float, str]
+    entities: list[dict]
+
+
+def prepare_features(item: sqlite3.Row, taxonomy: list[sqlite3.Row]) -> PreparedFeatures:
     text = "\n".join([item["title"] or "", item["original_summary"] or "", item["content_text"] or ""])
     keywords = tokenize(text)
     features = source_features(item)
@@ -384,6 +393,23 @@ def extract_item(conn: sqlite3.Connection, item: sqlite3.Row, taxonomy: list[sql
     features["extractor_version"] = EXTRACTOR_VERSION
     qscore = quality_score(item, keywords)
 
+    feature_row = (
+        item["id"],
+        item["source_slug"],
+        features.get("domain") or domain_from_url(item["canonical_url"]),
+        item["author"] or features.get("handle") or "",
+        item["language"] or "",
+        chash,
+        json.dumps(tokenize(item["title"] or ""), ensure_ascii=False),
+        json.dumps(keywords, ensure_ascii=False),
+        json.dumps(features, ensure_ascii=False),
+        qscore,
+    )
+    return PreparedFeatures(feature_row, tag_candidates(item, features, keywords),
+                            best_taxonomy(item, keywords, taxonomy), entity_candidates(item, features))
+
+
+def write_features(conn: sqlite3.Connection, item: sqlite3.Row, prepared: PreparedFeatures, run_id: str) -> dict:
     conn.execute("DELETE FROM entity_links WHERE linker = 'deterministic' AND mention_id IN (SELECT id FROM entity_mentions WHERE item_id = ? AND extractor = 'deterministic')", (item["id"],))
     conn.execute("DELETE FROM entity_mentions WHERE item_id = ? AND extractor = 'deterministic' AND NOT EXISTS (SELECT 1 FROM entity_links WHERE mention_id = entity_mentions.id)", (item["id"],))
     conn.execute("DELETE FROM item_tag_assignments WHERE item_id = ? AND assigned_by IN ('source-rule', 'keyword')", (item["id"],))
@@ -408,23 +434,12 @@ def extract_item(conn: sqlite3.Connection, item: sqlite3.Row, taxonomy: list[sql
           quality_score=excluded.quality_score,
           updated_at=datetime('now')
         """,
-        (
-            item["id"],
-            item["source_slug"],
-            features.get("domain") or domain_from_url(item["canonical_url"]),
-            item["author"] or features.get("handle") or "",
-            item["language"] or "",
-            chash,
-            json.dumps(tokenize(item["title"] or ""), ensure_ascii=False),
-            json.dumps(keywords, ensure_ascii=False),
-            json.dumps(features, ensure_ascii=False),
-            qscore,
-        ),
+        prepared.feature_row,
     )
 
     tag_count = 0
     edge_count = 0
-    for label, display, tag_type, confidence, assigned_by in tag_candidates(item, features, keywords):
+    for label, display, tag_type, confidence, assigned_by in prepared.tags:
         tag_id = ensure_tag(conn, display or label, tag_type)
         evidence = {"item_id": item["id"], "label": label, "extractor_version": EXTRACTOR_VERSION}
         conn.execute(
@@ -457,7 +472,7 @@ def extract_item(conn: sqlite3.Connection, item: sqlite3.Row, taxonomy: list[sql
         tag_count += 1
         edge_count += 1
 
-    topic_id, relevance, reason = best_taxonomy(item, keywords, taxonomy)
+    topic_id, relevance, reason = prepared.topic
     if topic_id:
         conn.execute(
             """
@@ -482,7 +497,7 @@ def extract_item(conn: sqlite3.Connection, item: sqlite3.Row, taxonomy: list[sql
         edge_count += 1
 
     entity_count = 0
-    for candidate in entity_candidates(item, features):
+    for candidate in prepared.entities:
         entity_id = ensure_entity(conn, candidate)
         mention_id = upsert_entity_mention(conn, item, candidate, entity_id, run_id)
         upsert_edge(

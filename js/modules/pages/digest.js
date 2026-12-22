@@ -5,15 +5,48 @@
  * Split out of pages.js; render functions are unchanged.
  */
 
-import { $, escapeAttr, escapeHtml, localDateStr, normalizeDateStr } from '../utils.js';
+import { $, escapeAttr, escapeHtml, localDateStr, normalizeDateStr, safeHttpUrl } from '../utils.js';
 import { formatNumber, getLanguage, t } from '../i18n.js';
-import { API_BASE, fetchJSON, getSourcesCached, localizedDate, orderedSourceEntries, pickZh, renderItemMiniCard, setSourcesCache, showError, showLoader } from './shared.js';
+import { API_BASE, fetchJSON, getItemDisplayTitle, getSourcesCached, localizedDate, orderedSourceEntries, pickZh, renderItemMiniCard, setSourcesCache, showError, showLoader } from './shared.js';
 import { isStaleSource } from './sources.js';
 import { readerError, xt } from '../i18n/reader-extra.js';
 
 // D4: title attribute shared by the stale-source markers below.
 const staleTitle = () => (getLanguage() === 'zh' ? '启用中但超过 48 小时无成功抓取' : 'Enabled but no successful fetch in over 48h');
 
+
+// Only attach citations that resolve to an original supplied with this day's response.
+function indexDigestOriginals(groups) {
+  const originals = new Map();
+  for (const [source, items] of Object.entries(groups || {})) {
+    for (const item of items) {
+      const id = item.id ?? item.item_id;
+      const url = safeHttpUrl(item.canonical_url);
+      if (id === undefined || id === null || !url) continue;
+      originals.set(String(id), {
+        url: url.href,
+        source: pickZh(item.source_label, item.source_label_zh) || source,
+        title: getItemDisplayTitle(item) || url.hostname,
+      });
+    }
+  }
+  return originals;
+}
+
+function digestReferences(entry, originals, zh) {
+  const refs = Array.isArray(entry.item_ids) ? entry.item_ids : [entry.item_ids];
+  const ids = new Set([...refs, entry.item_id].filter(id => id !== null && id !== undefined).map(String));
+  const links = [];
+  for (const id of ids) {
+    const item = originals.get(id);
+    if (!item) continue;
+    links.push(`<a href="${escapeAttr(item.url)}" target="_blank" rel="noopener noreferrer">
+      <span class="digest-reference-source">${escapeHtml(item.source)}</span>
+      <span>${escapeHtml(item.title)}</span><span aria-hidden="true">↗</span>
+    </a>`);
+  }
+  return links.length ? `<aside class="digest-references" aria-label="${zh ? '引用原文' : 'Cited originals'}">${links.join('')}</aside>` : '';
+}
 
 // ─── Daily Digest ────────────────────────────────────────
 
@@ -29,7 +62,7 @@ export async function renderDigest(_params) {
       if (coverageData.coverage) {
         dateCoverage = coverageData.coverage;
       }
-    } catch (_e) { /* ignore coverage fetch errors */ }
+    } catch { /* ignore coverage fetch errors */ }
 
     const dates = [];
     for (let i = 0; i < 30; i++) {
@@ -45,7 +78,7 @@ export async function renderDigest(_params) {
     }
 
     const html = `
-      <section class="page-section">
+      <section class="page-section digest-calendar">
         <div class="page-header">
           <h2 class="page-title">${t('digest.title')}</h2>
           <p class="page-description">${t('digest.subtitle')}</p>
@@ -58,7 +91,7 @@ export async function renderDigest(_params) {
         ${(() => {
           // Calendar-style heatmap: 30-day grid with color intensity by item count.
           const maxCount = Math.max(1, ...dates.map(d => d.count));
-          return `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:20px;padding:12px;background:var(--bg-card);border:1px solid var(--rule);border-radius:var(--radius)">` +
+          return `<div class="digest-heatmap" style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:20px;padding:12px;background:var(--bg-card);border:1px solid var(--rule);border-radius:var(--radius)">` +
             dates.slice().reverse().map(d => {
               const intensity = d.count / maxCount;
               const opacity = d.count > 0 ? (0.2 + 0.8 * intensity) : 0.05;
@@ -113,6 +146,8 @@ export async function renderDigestDate(params) {
     }
     const data = await fetchJSON(`${API_BASE}/digest?date=${date}`);
 
+    const originals = indexDigestOriginals(data.by_source);
+
     // Build prev/next dates
     const d = new Date(normalizeDateStr(date));
     const prevDate = localDateStr(new Date(d.getTime() - 86400000));
@@ -120,7 +155,7 @@ export async function renderDigestDate(params) {
     const displayDate = localizedDate(d, { year: 'numeric', month: 'long', day: 'numeric' });
 
     const html = `
-      <section class="page-section">
+      <section class="page-section digest-edition">
         <div class="page-header">
           <div class="digest-nav">
             <button class="nav-btn" onclick="window.location.href='/digest/${prevDate}'">← ${xt('reader.prev')}</button>
@@ -150,22 +185,28 @@ export async function renderDigestDate(params) {
             const qualityHtml = '<div style="display:flex;align-items:center;gap:8px;margin:8px 0">' +
               '<div style="width:60px;height:6px;background:var(--bg-side);border-radius:3px;overflow:hidden"><div style="height:100%;width:' + qualityScore + '%;background:' + qualityColor + ';border-radius:3px"></div></div>' +
               '<span style="font-size:11px;color:' + qualityColor + ';font-weight:600">' + qualityLabel + ' (' + xt('reader.items', { count: data.digest.item_count || 0 }) + ')</span></div>';
-            const renderWatch = (items) => (items || []).map(s =>
-              `<div class="digest-watch-item"><span class="digest-watch-name">${escapeHtml(s.repo || s.paper || s.product || s.risk || s.title || s.topic || '')}</span>${s.why || s.reason || s.evidence ? `<span class="digest-watch-why">${escapeHtml(s.why || s.reason || s.evidence || '')}</span>` : ''}</div>`
-            ).join('');
-            const topSignals = parseList(data.digest.top_signals);
-            const emergingTopics = parseList(data.digest.emerging_topics);
-            const repoWatch = parseList(data.digest.repo_watch);
-            const paperWatch = parseList(data.digest.paper_watch);
-            const productWatch = parseList(data.digest.product_watch);
-            const riskWatch = parseList(data.digest.risk_watch);
+            const groups = [
+              ['top_signals', zh ? '主要信号' : 'Top Signals'],
+              ['emerging_topics', zh ? '新兴主题' : 'Emerging Topics'],
+              ['repo_watch', zh ? '仓库关注' : 'Repo Watch'],
+              ['paper_watch', zh ? '论文关注' : 'Paper Watch'],
+              ['product_watch', zh ? '产品关注' : 'Product Watch'],
+              ['risk_watch', zh ? '风险关注' : 'Risk Watch'],
+            ];
             let sections = qualityHtml;
-            if (topSignals.length) sections += `<div class="digest-section"><h4>${getLanguage() === 'zh' ? '主要信号' : 'Top Signals'}</h4>${topSignals.map(s => `<div class="digest-watch-item"><span class="digest-watch-name">${escapeHtml(s.title || '')}</span>${s.reason ? `<span class="digest-watch-why">${escapeHtml(s.reason)}</span>` : ''}</div>`).join('')}</div>`;
-            if (emergingTopics.length) sections += `<div class="digest-section"><h4>${getLanguage() === 'zh' ? '新兴主题' : 'Emerging Topics'}</h4>${emergingTopics.map(s => `<div class="digest-watch-item"><span class="digest-watch-name">${escapeHtml(s.topic || '')}</span>${s.why_now ? `<span class="digest-watch-why">${escapeHtml(s.why_now)}</span>` : ''}</div>`).join('')}</div>`;
-            if (repoWatch.length) sections += `<div class="digest-section"><h4>${getLanguage() === 'zh' ? '仓库关注' : 'Repo Watch'}</h4>${renderWatch(repoWatch)}</div>`;
-            if (paperWatch.length) sections += `<div class="digest-section"><h4>${getLanguage() === 'zh' ? '论文关注' : 'Paper Watch'}</h4>${renderWatch(paperWatch)}</div>`;
-            if (productWatch.length) sections += `<div class="digest-section"><h4>${getLanguage() === 'zh' ? '产品关注' : 'Product Watch'}</h4>${renderWatch(productWatch)}</div>`;
-            if (riskWatch.length) sections += `<div class="digest-section digest-risk"><h4>${getLanguage() === 'zh' ? '风险关注' : 'Risk Watch'}</h4>${renderWatch(riskWatch)}</div>`;
+            for (const [key, heading] of groups) {
+              const entries = parseList(data.digest[key]).filter(entry => entry && typeof entry === 'object');
+              if (!entries.length) continue;
+              const rows = entries.map(entry => {
+                const name = entry.repo || entry.paper || entry.product || entry.risk || entry.title || entry.topic || '';
+                const reason = entry.why_now || entry.why || entry.reason || entry.evidence || '';
+                return `<div class="digest-watch-item"><div class="digest-watch-copy">
+                  <span class="digest-watch-name">${escapeHtml(name)}</span>
+                  ${reason ? `<span class="digest-watch-why">${escapeHtml(reason)}</span>` : ''}
+                </div>${digestReferences(entry, originals, zh)}</div>`;
+              }).join('');
+              sections += `<div class="digest-section${key === 'risk_watch' ? ' digest-risk' : ''}"><h4>${heading}</h4>${rows}</div>`;
+            }
             return sections ? `<div class="digest-sections">${sections}</div>` : '';
           })()}
         ` : ''}

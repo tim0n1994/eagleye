@@ -14,10 +14,8 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const { getDB } = require('../server/db/connection');
 const { runMigrations } = require('../server/db/migrate');
 
-const CONCURRENCY = 1;
 const MAX_RETRIES = 5;
 const INITIAL_BACKOFF_MS = 5000;
-const POLL_INTERVAL_MS = 15000;
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 

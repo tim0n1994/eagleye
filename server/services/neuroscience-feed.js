@@ -42,7 +42,7 @@ function getNeuroscienceFeed(db, days) {
     seen.add(key);
     return true;
   });
-  return { allItems, sources: sources.map(({ id, ...source }) => source),
+  return { allItems, sources: sources.map(({ id: _id, ...source }) => source),
     stats: { window_days: days, truncated, scanned: items.length },
     recommended_accounts: [{ label: 'Allen Institute', url: 'https://x.com/AllenInstitute',
       description: '神经科学与脑图谱研究动态', ingestion: 'link_only' }] };

@@ -26,6 +26,30 @@ git worktree add -b codex/my-change "$HOME/worktrees/eagleye-my-change" main
 Code, jobs, dependencies and data stay on the ThinkPad SSD. Historical WDC HDD
 mounts remain read-only and must not be used for new backups or runtime state.
 
+## Writer and reporting configuration
+
+Deploy the graph timer and server from the same release. Point all SQLite
+writers at the same `EAGLEYE_DB_PATH`. On Linux, graph jobs use util-linux
+`flock` on `heavy.lock` beside the resolved database file. If a maintenance
+gate already owns another lock path, set `EAGLEYE_HEAVY_LOCK` to its absolute
+path for every participating process. Keep the lock file in place during runs.
+The default write wait is 5000 ms (`EAGLEYE_SQLITE_BUSY_TIMEOUT_MS`).
+
+Include both `073_digest_rank.sql` and `074_kg_vector_inventory.sql`. Allow
+disk space and startup time for both indexes. Keep the private
+`<database>.pending/` directory beside the database across releases. It holds
+job outcomes awaiting SQLite write access. Never serve it as a static asset.
+Inspect `[job-outcome]` logs before reverting to a release without replay support. Ship `kg-worker/eagleye_kg/sql/`, `workload.py` and
+`scripts/kg_workload_report.py` with the application. Update the installed
+copy of `eagleye-monitor.py` too. Its query helper is loaded from the running
+application's working directory. Set the same `KG_EMBED_BACKEND` in the
+timer, server and monitor environments, especially when the server reads
+its configuration from a dotenv file. An unavailable query produces an
+unknown workload. Historical coverage keeps its original denominator.
+
+See [the architecture review](../../docs/architecture-axiomatic.zh.md#第二轮实施记录)
+for counters, scope, recovery behavior and rollout limits.
+
 ## Service checks
 
 ```sh

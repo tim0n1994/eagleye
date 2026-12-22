@@ -1,5 +1,6 @@
 const { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto');
 const { getDB } = require('../db/connection');
+const { isPublishingPreview } = require('../config');
 const platform = require('./social-publishing-platforms');
 const buffer = require('./social-publishing-buffer');
 const bilibili = require('./social-publishing-bilibili');
@@ -601,7 +602,7 @@ function tick() {
 }
 
 function start() {
-  if (worker || ['1','true'].includes(process.env.EAGLEYE_PUBLISHING_PREVIEW)) return;
+  if (worker || isPublishingPreview()) return;
   worker = setInterval(tick, 5000);
   worker.unref();
 }

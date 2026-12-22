@@ -1,31 +1,12 @@
 'use strict';
 
-/**
- * Eagleye — Personal Relevance Engine (Batch B6)
- *
- * The system collected user behaviour (saved items, watchlist subscriptions)
- * but never fed it back into ranking — every user saw the same alpha ordering.
- * This module closes that loop for a *personal* information filter:
- *
- *   1. deriveProfile()  — build a user interest profile from explicit signals
- *                         (watchlist subs + saved items): type affinities and
- *                         the set of watched entities.
- *   2. getForYou()      — rank a candidate pool by alpha × personal relevance,
- *                         with an unseen boost so the feed surfaces fresh items.
- *
- * Graceful degradation is the core design constraint: saved_items may be empty
- * and entity_links only covers ~6% of items, so the profile must lean on the
- * broadly-available signal (signal_type) and degrade to plain alpha ranking
- * when there is no behaviour to learn from. A new user still gets a useful feed
- * (alpha-ranked, unseen-first); a engaged user gets one tuned to their tastes.
- */
-
+// The legacy profile API describes explicit saves and subscriptions. The
+// feed reader also learns from deliberate interactions, separately per user.
 const { getDB } = require('../db/connection');
 const { getAll: getWatchlist } = require('./watchlist');
 const { todayDigestDate } = require('./date-contract');
 
-// 5-minute TTL on the derived profile — cheap to recompute, but avoids
-// re-scanning saved_items + watchlist on every /api/for-you poll. Keyed by
+// Cache the explicit profile for /api/profile only. Keyed by
 // user: a single shared entry would have leaked one account's interest profile
 // into another account's For-You ranking.
 const _profileCache = new Map(); // userId -> { profile, at }
@@ -33,7 +14,7 @@ const PROFILE_TTL_MS = 5 * 60 * 1000;
 
 /**
  * Derive the user interest profile from explicit behaviour.
- * Returns { types: {slug: weight}, entities: Set<slug>, sources: {slug: weight},
+ * Returns { types: {slug: weight}, entities: Set<slug>, sources: {sourceId: weight},
  *           has_signal: boolean }.
  *
  *   - Watchlist entity subs → explicit entity affinities (high precision).
@@ -42,8 +23,7 @@ const PROFILE_TTL_MS = 5 * 60 * 1000;
  *                             entities feed the same affinity maps, weighted by
  *                             recency (recent saves count more).
  * Affinity weights are normalised to [0,1] via softmax-ish cap so a single
- * heavy type can't dominate; combined with alpha in getForYou they act as a
- * gentle re-ranker (same envelope philosophy as the audience/personal lenses).
+ * heavy type cannot dominate the profile display.
  */
 function deriveProfile(userId) {
   const db = getDB();
@@ -111,7 +91,7 @@ function deriveProfile(userId) {
     types: typesNorm,
     entities,
     sources: sourcesNorm,
-    has_signal: subs.length > 0 || saves.length > 0,
+    has_signal: entities.size > 0 || Object.keys(typesNorm).length > 0 || Object.keys(sourcesNorm).length > 0,
   };
 }
 
@@ -157,92 +137,80 @@ function markManySeen(itemIds, userId) {
   return itemIds.length;
 }
 
-/**
- * The For-You feed: a candidate pool ranked by alpha × personal relevance,
- * unseen-first.
- *
- * Ranking combines (computed in SQL where possible, final blend in JS):
- *   - alpha_score (base quality — always present)
- *   - type_affinity boost:  +profile.types[type] * 0.20  (up to +0.20)
- *   - entity_affinity boost: +0.25 if the item mentions a watched entity
- *   - seen damping:          seen items multiplied by 0.55 (pushed down, not
- *                            hidden — the user may want to revisit)
- *
- * Candidate pool = trailing N days, capped. Returns { items, total, profile }.
- */
-function getForYou({ sinceDays = 3, limit = 60, userId } = {}) {
-  const db = getDB();
-  if (!db) return { items: [], total: 0, profile: { has_signal: false } };
-
-  const profile = getCachedProfile(userId);
-  const since = (() => {
-    const d = new Date(); d.setDate(d.getDate() - sinceDays);
-    return todayDigestDate(d);
-  })();
-
-  // Pull a candidate pool wider than the return limit so personalisation has
-  // room to re-rank before the cap.
-  const poolSize = Math.min(400, Math.max(limit * 4, 120));
-
-  // Entity-affinity boost is only worth the JOIN when the user actually watches
-  // entities; otherwise skip it (keeps the query cheap for new users).
-  const entitySlugs = [...profile.entities];
-  const entityMatchExpr = entitySlugs.length > 0
-    ? `EXISTS(SELECT 1 FROM entity_mentions em2 JOIN entity_links el2 ON el2.mention_id=em2.id
-              JOIN canonical_entities ce2 ON ce2.id=el2.entity_id
-              WHERE em2.item_id=i.id AND ce2.canonical_slug IN (${entitySlugs.map(() => '?').join(',')}))`
-    : '0';
-
-  const params = entitySlugs.length > 0 ? [...entitySlugs, since, poolSize] : [since, poolSize];
-
+// Missing scores can mean either a pending summary or delayed classification.
+// Stay in the requested window, keep read history, and never invent an Alpha.
+function recentUnranked(db, userId, since, today, limit, hidden) {
+  const { readBlocklist, isBlocked } = require('./x-following-config');
+  const blocked = readBlocklist();
   const rows = db.prepare(`
-    SELECT i.id, i.title, i.title_zh, i.canonical_url, i.published_at, i.digest_date,
-           s.label as source_label, s.label_zh as source_label_zh, s.slug as source_slug,
-           ss.alpha_score, ss.signal_type,
-           COALESCE(seen.item_id IS NOT NULL, 0) AS seen,
-           ${entityMatchExpr} AS entity_hit
-    FROM information_items i
-    JOIN sources s ON i.source_id = s.id
-    LEFT JOIN signal_scores ss ON ss.item_id = i.id
+    SELECT i.id, i.title, i.title_zh, i.canonical_url, i.published_at, i.digest_date, i.author,
+           s.label AS source_label, s.label_zh AS source_label_zh, s.slug AS source_slug,
+           seen.item_id IS NOT NULL AS seen, sv.item_id IS NOT NULL AS saved
+    FROM information_items i INDEXED BY idx_items_digest_date
+    JOIN sources s ON s.id = i.source_id
     LEFT JOIN seen_items seen ON seen.user_id = ? AND seen.item_id = i.id
-    WHERE i.digest_date >= ? AND ss.alpha_score IS NOT NULL
-    ORDER BY ss.alpha_score DESC
-    LIMIT ?
-  `).all(userId, ...params);
+    LEFT JOIN saved_items sv ON sv.user_id = ? AND sv.item_id = i.id
+    WHERE i.digest_date BETWEEN ? AND ? AND i.duplicate_of IS NULL
+      AND (i.canonical_url LIKE 'https://%' OR i.canonical_url LIKE 'http://%')
+    ORDER BY seen ASC, i.fetched_at DESC, i.id
+  `);
+  const items = [];
+  for (const { author, ...item } of rows.iterate(userId, userId, since, today)) {
+    if (hidden.has(item.id)) continue;
+    if (item.source_slug === 'x-following' && isBlocked(author, blocked)) continue;
+    items.push({ ...item, seen: !!item.seen, alpha_score: null, signal_type: null,
+      relevance: null, personal_boost: null });
+    if (items.length >= limit) break;
+  }
+  return items;
+}
 
-  // Final personal blend in JS (small pool → cheap).
-  const scored = rows.map(r => {
-    const typeBoost = (profile.types[r.signal_type] || 0) * 0.20;
-    // Entity boost is the strongest personal signal — an item mentioning a
-    // watched entity is highly relevant. But a flat +0.25 can over-boost a
-    // low-alpha item. Tier it: +0.25 for entity match on items with alpha≥0.5,
-    // +0.15 for entity match on low-alpha items (still surfaces but doesn't
-    // dominate). This prevents a junk tweet mentioning a watched entity from
-    // outranking a genuinely strong signal.
-    let entityBoost = 0;
-    if (r.entity_hit) {
-      entityBoost = (r.alpha_score || 0) >= 0.5 ? 0.25 : 0.15;
-    }
-    // Source affinity: a mild boost for sources the user saves from (their
-    // preferred feeds). Capped at +0.10 so it never overrides content quality.
-    const sourceBoost = Math.min(0.10, (profile.sources[r.source_slug] || 0) * 0.10);
-    const seenFactor = r.seen ? 0.55 : 1.0;
-    const relevance = (r.alpha_score + typeBoost + entityBoost + sourceBoost) * seenFactor;
-    return { ...r, relevance, type_boost: typeBoost, entity_boost: entityBoost, source_boost: sourceBoost };
+// One bounded job per distinct request. GET is read-only, including the
+// monitor's periodic probe. No worker or connection remains between visits.
+const pending = new Map();
+
+function runReader(options) {
+  const { Worker } = require('node:worker_threads');
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(require.resolve('./for-you-reader'), { workerData: options });
+    const guard = setTimeout(() => {
+      worker.terminate();
+      reject(new Error('Feed reader timed out'));
+    }, 9500);
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', () => {
+      clearTimeout(guard);
+      reject(new Error('Feed reader exited without returning a result'));
+    });
   });
-  scored.sort((a, b) => b.relevance - a.relevance);
+}
 
-  const items = scored.slice(0, limit).map(r => ({
-    id: r.id, title: r.title, title_zh: r.title_zh, canonical_url: r.canonical_url,
-    published_at: r.published_at, digest_date: r.digest_date,
-    source_label: r.source_label, source_label_zh: r.source_label_zh, source_slug: r.source_slug,
-    alpha_score: r.alpha_score, signal_type: r.signal_type,
-    relevance: Math.round(r.relevance * 1000) / 1000,
-    seen: !!r.seen,
-    personal_boost: Math.round(((r.type_boost + r.entity_boost) - (r.seen ? r.alpha_score * 0.45 : 0)) * 1000) / 1000,
-  }));
-
-  return { items, total: items.length, profile: { has_signal: profile.has_signal, type_count: Object.keys(profile.types).length, entity_count: profile.entities.size } };
+async function getForYou({ sinceDays = 3, limit = 60, userId } = {}) {
+  const db = getDB();
+  if (!db || !userId) throw new Error('Feed unavailable');
+  const key = JSON.stringify([userId, sinceDays, limit]);
+  if (pending.has(key)) return pending.get(key);
+  const start = new Date();
+  const today = todayDigestDate(start);
+  start.setDate(start.getDate() - sinceDays);
+  const since = todayDigestDate(start);
+  const { readFeedback } = require('./for-you-feedback');
+  const feedback = readFeedback(userId);
+  const { subs } = getWatchlist(userId);
+  const request = (async () => {
+    try {
+      if (pending.size >= 3) throw new Error('Feed reader at capacity');
+      return await runReader({ dbPath: db.name, userId, since, today, limit, subs, feedback });
+    } catch (error) {
+      console.warn('[for-you] recent articles only:', error.message);
+      const items = recentUnranked(db, userId, since, today, limit, new Set(feedback.dismissed));
+      return { items, total: items.length, ranking_mode: items.length ? 'recent' : 'empty',
+        metrics: feedback.metrics, degraded: true };
+    }
+  })();
+  pending.set(key, request);
+  try { return await request; } finally { pending.delete(key); }
 }
 
 module.exports = { deriveProfile, getCachedProfile, invalidateProfile, markSeen, markManySeen, getForYou };

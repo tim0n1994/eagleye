@@ -1,6 +1,7 @@
 import { API } from './api.js';
+import { initAppearance, applyRouteAppearance } from './appearance.js';
 import { UI } from './ui.js';
-import { $, escapeHtml, escapeAttr } from './utils.js';
+import { $, escapeHtml, escapeAttr, loginDestination } from './utils.js';
 import { router } from './router.js';
 import { KnowledgeGraph } from './graph-viz.js';
 import { t, getLanguage, toggleLanguage, onLanguageChange, applyI18n } from './i18n.js';
@@ -11,7 +12,7 @@ import {
   renderPapers,
   renderPhysicalAI, renderEducation, renderIntelligence, renderIndustryMetrics,
   renderSettings, renderTopics, renderTopicDetailPage,
-  renderTags, renderTagDetail, renderSaved, renderStories, renderEntityTrajectory, renderWatchlist, renderLens, renderForYou, markItemSeen,
+  renderTags, renderTagDetail, renderSaved, renderStories, renderEntityTrajectory, renderWatchlist, renderLens, renderForYou,
   renderYearArchive, renderYearDetail, renderCompare, renderSearch, renderHelp, renderCompareEntities, renderDiscover,
   renderLogin, renderRegister,
 } from './pages.js';
@@ -148,6 +149,7 @@ function updateLangButton() {
 }
 
 export async function initApp() {
+  const isAppearancePreview = initAppearance();
   UI.cacheDom();
   document.documentElement.setAttribute('lang', getLanguage() === 'zh' ? 'zh-CN' : 'en');
   document.documentElement.setAttribute('data-lang', getLanguage());
@@ -339,14 +341,21 @@ export async function initApp() {
     }
   }
 
-  router.beforeEach(async () => {
+  function loginUrl(path) {
+    if (path === '/settings' && location.hash === '#appearanceSettings') return '/login?next=appearance';
+    if (path === '/publishing/arxiv') return '/login?next=arxiv';
+    if (path === '/publishing') return '/login?next=publishing';
+    return '/login';
+  }
+
+  router.beforeEach(async (path) => {
     // Auth guard: redirect to login if not authenticated (unless on auth page)
-    const path = window.location.pathname;
+    applyRouteAppearance(path);
     if (!_currentUser) {
       await refreshAuthState();
     }
     if (!_currentUser && !AUTH_ROUTES.has(path)) {
-      window.location.href = path === '/publishing/arxiv' ? '/login?next=arxiv' : path === '/publishing' ? '/login?next=publishing' : '/login';
+      window.location.href = loginUrl(path);
       return false;
     }
     if (_currentUser && !AUTH_ROUTES.has(path) && path!=='/billing') {
@@ -362,7 +371,7 @@ export async function initApp() {
     // If logged in and on auth page, redirect to home
     if (_currentUser && ['/login','/register'].includes(path)) {
       const next = path === '/login' && new URLSearchParams(location.search).get('next');
-      window.location.href = next === 'arxiv' ? '/publishing/arxiv' : next === 'publishing' ? '/publishing' : '/';
+      window.location.href = loginDestination(next);
       return false;
     }
 
@@ -453,7 +462,7 @@ export async function initApp() {
   }
 
   router.afterEach((path) => {
-    refreshPublishingEditor();
+    if (!isAppearancePreview) refreshPublishingEditor();
     const label = resolveRouteTitle(path);
     document.title = `${label} — Eagleye`;
     // aria-live region: announce the new page so screen-reader users hear the
@@ -479,13 +488,18 @@ export async function initApp() {
 
   // Check auth before first render
   await refreshAuthState();
+  if (isAppearancePreview && _currentUser?.role !== 'admin') {
+    window.frameElement?.dispatchEvent(new Event('eagleye:preview-denied'));
+    return;
+  }
   if (!_currentUser && !AUTH_ROUTES.has(window.location.pathname)) {
-    window.location.href = '/login';
+    window.location.href = loginUrl(window.location.pathname);
     return;
   }
 
-  initPublishingEditor(_currentUser);
+  if (!isAppearancePreview) initPublishingEditor(_currentUser);
   router.init();
+  if (isAppearancePreview) return;
 
   wireLegacyInteractions();
 

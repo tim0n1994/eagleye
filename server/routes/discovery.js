@@ -7,7 +7,7 @@
 
 const { escapeXML } = require('../services/utils');
 const { getDB } = require('../db/connection');
-const { sendJSON, sendError, resolveFeedUser, cacheGet, cacheSet } = require('./_shared');
+const { sendJSON, sendError, cacheGet, cacheSet } = require('./_shared');
 
 function register(routes) {
 
@@ -34,7 +34,7 @@ function register(routes) {
   // GET  /api/watchlist        → { subs }
   // GET  /api/watchlist/feed   → aggregated items matching any subscription
   // POST /api/watchlist        body {kind, value, label, add?} → toggle
-  routes['/api/watchlist'] = (req, res, parsed) => {
+  routes['/api/watchlist'] = (req, res) => {
     const wl = require('../services/watchlist');
     if (req.method === 'GET') {
       return sendJSON(res, 200, { status: 'ok', ...wl.getAll(req.user.id) });
@@ -65,12 +65,12 @@ function register(routes) {
   };
 
   // --- Watchlist Atom feed: subscribe to all watched entities/types in one feed ---
-  routes['/api/watchlist/feed.xml'] = (req, res, parsed) => {
+  routes['/api/watchlist/feed.xml'] = (req, res) => {
     const wl = require('../services/watchlist');
     // A watchlist is personal data. Unlike the topic/entity/source feeds, which
     // publish already-public aggregate content, this one names what one account
     // chose to track, so it requires that account.
-    const owner = resolveFeedUser(req, parsed);
+    const owner = req.user;
     if (!owner) return sendError(res, 401, 'Authentication required (use ?key=<api key> for RSS readers)');
     const items = wl.getFeed({ sinceDays: 7, limit: 50, userId: owner.id });
     let atom = `<?xml version="1.0" encoding="utf-8"?>
@@ -129,42 +129,49 @@ function register(routes) {
     sendJSON(res, 200, data);
   };
 
-  // --- Global Search (missing) ---
+  // --- Global Search ---
   // GET /api/search?q=...&limit=N
   // Searches item titles + AI summaries via FTS5 (trigram tokenizer, bilingual).
-  // Ranked by BM25 relevance blended with alpha score.
   routes['/api/search'] = (req, res, parsed) => {
     const db = getDB();
     if (!db) return sendError(res, 500, 'Database not available');
     const q = (parsed.query.q || '').trim();
-    if (q.length < 2) return sendJSON(res, 200, { status: 'ok', items: [], total: 0, q });
-    const limit = Math.min(parseInt(parsed.query.limit || '50', 10), 200);
+    const queryLength = Array.from(q).length;
+    if (queryLength < 2) return sendJSON(res, 200, { status: 'ok', items: [], total: 0, q });
+    const requestedLimit = Number.parseInt(parsed.query.limit || '50', 10);
+    const limit = Number.isFinite(requestedLimit) ? Math.max(0, Math.min(requestedLimit, 200)) : 50;
 
-    // Sanitize for FTS5 MATCH: wrap in double-quotes to treat as a phrase,
-    // escaping any embedded double-quotes. The trigram tokenizer handles
-    // substring matching for both English and Chinese.
-    const safeQ = q.replace(/"/g, '""');
+    // FTS5 cannot match two code points. Read its content shadow table in
+    // row order to avoid per-row virtual table lookups. c0-c2 follow the
+    // title, title_zh, summary order in the search index migration.
+    const shortQuery = queryLength === 2;
+    const searchTable = shortQuery ? 'items_fts_content' : 'items_fts';
+    const itemRowId = shortQuery ? 'f.id' : 'f.rowid';
+    const like = `%${q.replace(/[\\%_]/g, c => '\\' + c)}%`;
+    const match = shortQuery
+      ? "(f.c0 LIKE ? ESCAPE '\\' OR f.c1 LIKE ? ESCAPE '\\' OR f.c2 LIKE ? ESCAPE '\\')"
+      : 'items_fts MATCH ?';
+    const params = shortQuery ? [like, like, like] : [`"${q.replace(/"/g, '""')}"`];
     try {
       const items = db.prepare(`
         SELECT i.id, i.title, i.title_zh, i.canonical_url, i.digest_date, i.published_at,
                s.label AS source_label, s.label_zh AS source_label_zh, s.slug AS source_slug,
                a.one_liner, a.one_liner_zh, a.short_summary, a.short_summary_zh,
                ss.alpha_score, ss.signal_type,
-               rank AS fts_rank
-        FROM items_fts f
-        JOIN information_items i ON i.rowid = f.rowid
+               ${shortQuery ? '0' : 'rank'} AS fts_rank
+        FROM ${searchTable} f
+        CROSS JOIN information_items i ON i.rowid = ${itemRowId}
         JOIN sources s ON i.source_id = s.id
         LEFT JOIN ai_summaries a ON a.item_id = i.id
         LEFT JOIN signal_scores ss ON ss.item_id = i.id
-        WHERE items_fts MATCH ? AND i.duplicate_of IS NULL
-        ORDER BY rank ASC
+        WHERE ${match} AND i.duplicate_of IS NULL
+        ORDER BY ${shortQuery ? 'f.id DESC' : 'rank ASC'}
         LIMIT ?
-      `).all(`"${safeQ}"`, limit);
+      `).all(...params, limit);
 
-      sendJSON(res, 200, { status: 'ok', items, total: items.length, q, engine: 'fts5' });
-    } catch (err) {
+      sendJSON(res, 200, { status: 'ok', items, total: items.length, q, engine: shortQuery ? 'fts5-short' : 'fts5' });
+    } catch {
       // FTS5 table may not exist (pre-migration) — fall back to LIKE.
-      const like = `%${q.replace(/[%_]/g, c => '\\' + c)}%`;
       const items = db.prepare(`
         SELECT i.id, i.title, i.title_zh, i.canonical_url, i.digest_date, i.published_at,
                s.label AS source_label, s.label_zh AS source_label_zh, s.slug AS source_slug,

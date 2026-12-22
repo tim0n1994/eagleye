@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import argparse
 import json
+from contextlib import closing
+from datetime import datetime, timezone
 
 from .db import connect, table_count
 from .pipeline import extract
 from .topics import discover_topics
 from .vectors import FASTEMBED_MODEL, embed_fastembed
+from .workload import embedding_backend, read_coverage, read_workload
 
 
 def split_sources(value: str | None) -> list[str] | None:
@@ -16,7 +19,6 @@ def split_sources(value: str | None) -> list[str] | None:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    conn = connect(args.db)
     tables = [
         "information_items",
         "ai_summaries",
@@ -30,37 +32,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         "item_topic_assignments",
         "kg_edges",
     ]
-    result = {table: table_count(conn, table) for table in tables}
-    result["coverage_by_source"] = [
-        dict(row)
-        for row in conn.execute(
-            """
-            SELECT s.slug,
-                   COUNT(i.id) AS items,
-                   SUM(CASE WHEN f.item_id IS NOT NULL THEN 1 ELSE 0 END) AS with_features,
-                   SUM(CASE WHEN ita.item_id IS NOT NULL THEN 1 ELSE 0 END) AS with_tags,
-                   SUM(CASE WHEN top.item_id IS NOT NULL THEN 1 ELSE 0 END) AS with_topics
-            FROM sources s
-            LEFT JOIN information_items i ON i.source_id = s.id
-            LEFT JOIN item_features f ON f.item_id = i.id
-            LEFT JOIN (
-              SELECT DISTINCT item_id FROM item_tag_assignments
-            ) ita ON ita.item_id = i.id
-            LEFT JOIN (
-              SELECT DISTINCT item_id FROM item_topic_assignments
-            ) top ON top.item_id = i.id
-            GROUP BY s.slug
-            ORDER BY CASE s.slug
-              WHEN 'x-following' THEN 0
-              WHEN 'hacker-news' THEN 1
-              WHEN 'github-trending' THEN 2
-              WHEN 'hugging-face' THEN 3
-              WHEN 'product-hunt' THEN 4
-              ELSE 99
-            END, s.slug
-            """
-        )
-    ]
+    with closing(connect(args.db, readonly=True)) as conn, conn:
+        conn.execute("BEGIN")
+        result = {table: table_count(conn, table) for table in tables}
+        result["coverage_by_source"] = read_coverage(conn)
+        result["workload"] = read_workload(conn, args.backend)
+        result["computed_at"] = datetime.now(timezone.utc).isoformat()
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
@@ -92,7 +69,7 @@ def cmd_embed(args: argparse.Namespace) -> int:
         args.parallel,
         args.force,
         args.max_chars,
-        args.backend,
+        embedding_backend(args.backend, default="auto"),
         order=args.order,
     )
     print(json.dumps({"status": "ok", **metrics}, ensure_ascii=False, indent=2))
@@ -105,6 +82,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     status = sub.add_parser("status", help="Show KG v2 status and coverage")
+    status.add_argument("--backend", choices=["auto", "fastembed", "hash"],
+                        help="Backend for workload counts. Defaults to KG_EMBED_BACKEND or hash.")
     status.set_defaults(func=cmd_status)
 
     extract_parser = sub.add_parser("extract", help="Run deterministic KG extraction")
@@ -133,8 +112,7 @@ def build_parser() -> argparse.ArgumentParser:
     embed_parser.add_argument(
         "--backend",
         choices=["auto", "fastembed", "hash"],
-        default="auto",
-        help="Embedding backend. auto tries FastEmbed and falls back to local hash vectors.",
+        help="Defaults to KG_EMBED_BACKEND or auto. auto tries FastEmbed and falls back to hash.",
     )
     embed_parser.add_argument("--threads", type=int, default=None)
     embed_parser.add_argument("--parallel", type=int, default=None)

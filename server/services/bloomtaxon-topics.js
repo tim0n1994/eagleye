@@ -3,7 +3,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-const FOCUS = new Set(['beijing', 'funding', 'pilot', 'research', 'competitor']);
+const FOCUS = new Set(['beijing', 'funding', 'pilot', 'research', 'competitor', 'learning', 'policy', 'school']);
 const LEASE = 5 * MINUTE;
 
 function hash(value) {
@@ -12,7 +12,11 @@ function hash(value) {
 
 function mode(env = process.env) {
   const value = env.EAGLEYE_BLOOMTAXON_RESEARCH_MODE;
-  return ['shadow', 'publish'].includes(value) ? value : 'off';
+  return ['shadow', 'publish', 'external'].includes(value) ? value : 'off';
+}
+
+function localResearch(env = process.env) {
+  return ['shadow', 'publish'].includes(mode(env));
 }
 
 function parseIntent(input, { trigger = false } = {}) {
@@ -46,7 +50,7 @@ function submit(db, intent, { key, now = Date.now() } = {}) {
 
     const original = db.prepare('SELECT id,paused,ends_at FROM bloomtaxon_topics WHERE intent_key=?').get(intent.intentKey);
     if (!original || original.ends_at <= now) {
-      const active = db.prepare('SELECT count(*) n FROM bloomtaxon_topics WHERE ends_at > ?').get(now).n;
+      const active = db.prepare("SELECT count(*) n FROM bloomtaxon_topics WHERE ends_at > ? AND id NOT LIKE 'bloomtaxon-auto-%'").get(now).n;
       if (active >= 12) return { status: 429 };
     }
     const id = original?.id || randomUUID();
@@ -83,11 +87,11 @@ function list(db, now, runMode) {
   const topics = db.prepare('SELECT id,topic,scope,focus,cadence,created_at,ends_at,due_at,paused,'
     + 'lease_until>? AS running,last_run_at,last_result FROM bloomtaxon_topics ORDER BY created_at DESC LIMIT 80').all(now)
     .map(row => ({ ...row, last_result: row.last_result ? JSON.parse(row.last_result) : null }));
-  const findings = runMode === 'shadow' ? db.prepare('SELECT record FROM bloomtaxon_research_events WHERE mode=? '
+  const findings = runMode === 'shadow' ? db.prepare("SELECT record FROM bloomtaxon_research_events WHERE mode=? AND json_extract(record,'$.opportunity') IS NULL "
     + 'ORDER BY found_at DESC LIMIT 4').all(runMode).map(row => JSON.parse(row.record)) : [];
   const editions = runMode === 'shadow' ? db.prepare('SELECT day,entry_count,pdf IS NOT NULL AS has_pdf '
     + 'FROM bloomtaxon_research_editions WHERE mode=? ORDER BY day DESC LIMIT 7').all(runMode) : [];
   return { mode: runMode, topics, findings, editions };
 }
 
-module.exports = { hash, mode, parseIntent, submit, claim, setPaused, list, MINUTE, HOUR, DAY };
+module.exports = { hash, mode, localResearch, parseIntent, submit, claim, setPaused, list, MINUTE, HOUR, DAY };

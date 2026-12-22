@@ -60,6 +60,13 @@ function todayDigestDate(now = new Date()) {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
+/** The most recent completed day in the writer's local calendar. */
+function previousDigestDate(now = new Date()) {
+  const day = new Date(now);
+  day.setDate(day.getDate() - 1);
+  return todayDigestDate(day);
+}
+
 // ---------------------------------------------------------------------------
 // D2 fetch-window contract (decision D2, Round 1): "new" is a time window,
 // not a calendar-day equality. The daily 01:00 Asia/Shanghai pipeline used to
@@ -178,6 +185,7 @@ module.exports = {
   normalizeDigestDate,
   compactDigestDate,
   todayDigestDate,
+  previousDigestDate,
   backfillPublishedProvenance,
   isWithinFetchWindow,
   fetchLookbackHours,

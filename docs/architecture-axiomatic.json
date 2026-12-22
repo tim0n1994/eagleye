@@ -1,0 +1,220 @@
+[
+  {
+    "id": "I",
+    "fr": "非 X 来源按自身规则入库并登记索引事件",
+    "dp": "通用去重与写入事务",
+    "state": "wired",
+    "fr_basis": "stated",
+    "fr_source": "README.md",
+    "evidence": "server/connectors/base.js:228,397",
+    "depends": {}
+  },
+  {
+    "id": "X",
+    "fr": "屏蔽指定 X 账号的新推文",
+    "dp": "X 屏蔽名单及精确身份匹配",
+    "state": "wired",
+    "fr_basis": "stated",
+    "fr_source": "js/modules/i18n/zh.js:273",
+    "evidence": "server/connectors/x-following.js:filterItemsForSave and server/services/x-following-config.js:138-162",
+    "depends": {}
+  },
+  {
+    "id": "S",
+    "fr": "只清理指定 X 账号的分数且屏蔽期间不再出现",
+    "dp": "管理员清理动作",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "server/routes/settings.js:63-79",
+    "evidence": "server/routes/settings.js:66-79",
+    "depends": {
+      "X": {
+        "policy": "required",
+        "effect": "名单决定清理对象",
+        "evidence": "server/routes/settings.js:66-79"
+      }
+    }
+  },
+  {
+    "id": "R",
+    "fr": "重算可参与评分的历史条目",
+    "dp": "评分候选与写回规则",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "server/services/signal-rescore.js:1",
+    "evidence": "server/services/signals-score.js:309-318,398",
+    "depends": {
+      "X": {
+        "policy": "required",
+        "effect": "屏蔽中的 X 身份不会重新写分",
+        "evidence": "server/services/signals-score.js:309-318,398"
+      }
+    }
+  },
+  {
+    "id": "A",
+    "fr": "当天有合格条目时提供非空候选",
+    "dp": "内容充分性判断",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "README.md / docs/r0-baseline.md",
+    "evidence": "server/services/llm-digest.js:33-69",
+    "depends": {
+      "I": {
+        "policy": "required",
+        "effect": "非 X 入库改变当天可用证据",
+        "evidence": "server/services/llm-digest.js:33-69"
+      },
+      "X": {
+        "policy": "permitted",
+        "effect": "被屏蔽的新推文不进入当天素材",
+        "evidence": "server/connectors/x-following.js:filterItemsForSave and server/services/x-following-config.js:138-162"
+      }
+    }
+  },
+  {
+    "id": "B",
+    "fr": "按得分交付预算内的实际候选 ID",
+    "dp": "稳定排序及合格条数上限",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "server/services/llm-digest.js:33-69",
+    "evidence": "server/services/llm-digest.js:33-69",
+    "depends": {
+      "A": {
+        "policy": "required",
+        "effect": "门决定最终留下哪些 ID",
+        "evidence": "server/services/llm-digest.js:33-69"
+      }
+    }
+  },
+  {
+    "id": "E",
+    "fr": "通过门的原文可为未富化条目提供实质证据",
+    "dp": "每条候选的证据文本选择",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "README.md",
+    "evidence": "server/services/content-sufficiency.js:digestEvidenceExcerpt",
+    "depends": {}
+  },
+  {
+    "id": "D",
+    "fr": "日报引用只来自实际输入",
+    "dp": "allowedIds 与生成结果校验",
+    "state": "wired",
+    "fr_basis": "stated",
+    "fr_source": "README.md",
+    "evidence": "server/services/llm-digest.js:validDigest,allowedIds",
+    "depends": {
+      "B": {
+        "policy": "required",
+        "effect": "变更输入 ID 改变允许引用集合",
+        "evidence": "server/services/llm-digest.js:validDigest,allowedIds"
+      }
+    }
+  },
+  {
+    "id": "K",
+    "fr": "已取消的任务停止当前图谱子进程且不再启动下一阶段",
+    "dp": "阶段启动检查、运行期取消及退出收尾",
+    "state": "partial",
+    "fr_basis": "inferred",
+    "fr_source": "scripts/kg-drain.js / README.md",
+    "evidence": "server/services/kg-worker.js:63-123 and kg-worker/eagleye_kg/pipeline.py:21",
+    "depends": {
+      "J": {
+        "policy": "required",
+        "effect": "执行器在启动前及运行中消费进程内信号与持久化取消",
+        "evidence": "server/services/jobs.js:944,993 and server/services/kg-worker.js:63-118"
+      }
+    }
+  },
+  {
+    "id": "J",
+    "fr": "任务取消状态持久化",
+    "dp": "任务状态条件更新及本进程中止",
+    "state": "wired",
+    "fr_basis": "stated",
+    "fr_source": "README.md",
+    "evidence": "server/services/jobs.js:787-834",
+    "depends": {}
+  },
+  {
+    "id": "H",
+    "fr": "受保护请求以同一身份完成权限判断",
+    "dp": "身份解析与付费、角色门",
+    "state": "wired",
+    "fr_basis": "stated",
+    "fr_source": "docs/paid-plans-rollout.md",
+    "evidence": "server/http/access.js:authorize",
+    "depends": {
+      "P": {
+        "policy": "required",
+        "effect": "模式选择隔离的登录 cookie",
+        "evidence": "server/services/auth.js:15"
+      }
+    }
+  },
+  {
+    "id": "U",
+    "fr": "参数路径与订阅别名到达已注册的处理器",
+    "dp": "从注册模板编译路径并解析订阅别名",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "server/routes/api.js:registerRoutes",
+    "evidence": "server/http/router.js:createRouter and server/http/feeds.js:resolveFeed",
+    "depends": {}
+  },
+  {
+    "id": "F",
+    "fr": "主 Feed 返回最近 50 条并仅为它们取摘要",
+    "dp": "订阅候选和摘要关联",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "server/http/feeds.js:latestFeedItems",
+    "evidence": "server/http/feeds.js:latestFeedItems",
+    "depends": {
+      "I": {
+        "effect": "入库的非 X 条目参与最新 50 条排序",
+        "policy": "required",
+        "evidence": "server/http/feeds.js:latestFeedItems"
+      },
+      "X": {
+        "effect": "屏蔽的新推文不参与订阅排序",
+        "policy": "permitted",
+        "evidence": "server/connectors/x-following.js:filterItemsForSave and server/services/x-following-config.js:138-162"
+      }
+    }
+  },
+  {
+    "id": "P",
+    "fr": "体验实例隔离会话并停用指定的常驻任务",
+    "dp": "体验模式判定",
+    "state": "wired",
+    "fr_basis": "stated",
+    "fr_source": "docs/personal-publishing.md:53",
+    "evidence": "server/config.js:isPublishingPreview, server.js:initialize, server/services/billing.js:start",
+    "depends": {}
+  },
+  {
+    "id": "M",
+    "fr": "管理端与只读工具对开关解释一致",
+    "dp": "全局开关读取契约",
+    "state": "wired",
+    "fr_basis": "stated",
+    "fr_source": "docs/MCP.md",
+    "evidence": "server/db/mcp-switch.js:readMcpSwitch",
+    "depends": {}
+  },
+  {
+    "id": "T",
+    "fr": "只读工具的结果 JSON 遵守 256 KiB 限额",
+    "dp": "序列化字节计量",
+    "state": "wired",
+    "fr_basis": "stated",
+    "fr_source": "docs/MCP.md:11",
+    "evidence": "mcp/tools.js:enforceCap,researchWrap",
+    "depends": {}
+  }
+]

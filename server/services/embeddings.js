@@ -25,7 +25,7 @@ const OPENAI_EMBED_MODEL = 'text-embedding-3-small';
  * Returns an array of floats (embedding vector) or null on failure.
  * Supports Gemini and OpenAI embedding APIs.
  */
-async function generateEmbedding(text) {
+async function generateEmbedding(text, signal) {
   if (!text || text.length === 0) return null;
 
   // Truncate very long text
@@ -40,12 +40,12 @@ async function generateEmbedding(text) {
 
   // Prefer Gemini embedding API
   if (geminiKey) {
-    return generateGeminiEmbedding(input, geminiKey);
+    return generateGeminiEmbedding(input, geminiKey, signal);
   }
 
   // Fall back to OpenAI embedding API
   if (openaiKey) {
-    return generateOpenAIEmbedding(input, openaiKey);
+    return generateOpenAIEmbedding(input, openaiKey, signal);
   }
 
   // No embedding API available — return null
@@ -56,7 +56,7 @@ async function generateEmbedding(text) {
  * Generate embedding via Gemini text-embedding-004 API.
  * Returns a 768-dimensional vector.
  */
-async function generateGeminiEmbedding(text, apiKey) {
+async function generateGeminiEmbedding(text, apiKey, signal) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_EMBED_MODEL}:embedContent?key=${apiKey}`;
   const payload = {
     model: `models/${GEMINI_EMBED_MODEL}`,
@@ -64,10 +64,11 @@ async function generateGeminiEmbedding(text, apiKey) {
   };
 
   try {
-    const body = await _postJSON(url, payload);
+    const body = await _postJSON(url, payload, {}, signal);
     if (!body) return null;
     const data = JSON.parse(body);
     return data.embedding?.values || null;    } catch (_err) {
+      signal?.throwIfAborted();
       console.error(`  ⚠  Gemini embedding failed:`, _err.message);
       return null;
     }
@@ -77,7 +78,7 @@ async function generateGeminiEmbedding(text, apiKey) {
  * Generate embedding via OpenAI embedding API.
  * Returns a 1536-dimensional vector.
  */
-async function generateOpenAIEmbedding(text, apiKey) {
+async function generateOpenAIEmbedding(text, apiKey, signal) {
   const baseUrl = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
   const url = `${baseUrl}/embeddings`;
   const payload = {
@@ -88,10 +89,11 @@ async function generateOpenAIEmbedding(text, apiKey) {
   try {
     const body = await _postJSON(url, payload, {
       'Authorization': `Bearer ${apiKey}`,
-    });
+    }, signal);
     if (!body) return null;
     const data = JSON.parse(body);
     return data.data?.[0]?.embedding || null;    } catch (_err) {
+      signal?.throwIfAborted();
       console.error(`  ⚠  OpenAI embedding failed:`, _err.message);
       return null;
     }
@@ -99,7 +101,7 @@ async function generateOpenAIEmbedding(text, apiKey) {
 
 // ─── POST Helper ────────────────────────────────────────────────────────
 
-function _postJSON(url, payload, extraHeaders = {}) {
+function _postJSON(url, payload, extraHeaders = {}, signal) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const body = JSON.stringify(payload);
@@ -107,6 +109,7 @@ function _postJSON(url, payload, extraHeaders = {}) {
       hostname: parsed.hostname,
       path: parsed.pathname + parsed.search,
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(body),

@@ -11,6 +11,7 @@ const COUNTERS = ['items_total', 'items_24h', 'valid_items_24h', 'summaries_tota
   'enrich_pending', 'enrich_exhausted_24h', 'outbox_pending', 'kg_pending',
   'active_jobs', 'jobs_stuck_6h', 'pipeline_failed_stages'];
 const SIMPLE_ISSUES = new Set(['disk_free_below_10gib', 'pipeline_no_completion_36h',
+  'collection_scheduler_disabled', 'digest_no_completion_36h',
   'pipeline_incomplete', 'pipeline_failed_without_successful_resume', 'no_new_items_48h',
   'outbox_undispatched_2h', 'jobs_stuck_6h', 'enrich_backlog_stalled_6h',
   'kg_backlog_stalled_6h', 'snapshot_not_masked', 'snapshot_timer_active',
@@ -29,7 +30,13 @@ const WARNING_PREFIX_CODES = [
 
 function issueCode(value) {
   if (SIMPLE_ISSUES.has(value)) return value;
-  const [kind, detail] = value.split(':');
+  const [kind, detail, reason] = value.split(':');
+  // The independent scheduler includes source slugs. Project them to fixed
+  // codes only, just like the allowlisted unit names below.
+  if (kind === 'collection_overdue' && detail) return 'collection_overdue';
+  if (kind === 'source_error' && detail && reason) {
+    return reason === 'partial' ? 'source_partial' : 'source_error';
+  }
   if (['inactive', 'unknown'].includes(kind) && Object.hasOwn(UNITS, detail)) {
     return UNITS[detail] + '_' + kind;
   }

@@ -14,6 +14,7 @@ import { st } from '../i18n/settings-extra.js';
 
 import { SAMPLE_PASTE, refreshApiKeys, refreshLLMStatus, refreshMcpServerPanel, refreshSchedulerPanel, refreshSystemHealth, refreshUserManagement } from './settings-panels.js';
 import { wireSettingsHandlers } from './settings-handlers.js';
+import { renderAppearanceSettings } from './settings-appearance.js';
 import { renderLLMPoolPanel } from './settings-llm-pool.js';
 
 export async function renderSettings(_params) {
@@ -38,7 +39,8 @@ export async function renderSettings(_params) {
         ${currentUser ? `<button class="action-btn" id="settingsSignOut" type="button">${st('settingsExtra.sign_out')}</button><p id="settingsSignOutError" class="subtle" role="status" aria-live="polite"></p>` : ''}
       </div>
 
-      ${isAdmin ? `<div class="settings-card settings-card-wide" id="llmPoolPanel"></div>
+      ${isAdmin ? `<div id="appearanceSettings"></div>
+      <div class="settings-card settings-card-wide" id="llmPoolPanel"></div>
       <div class="settings-grid">
         <div class="settings-card">
         <div class="settings-card" id="mcpServerPanel"></div>
@@ -254,6 +256,7 @@ export async function renderSettings(_params) {
   if (isAdmin) {
     wireSettingsHandlers();
     await Promise.allSettled([
+      renderAppearanceSettings(container.querySelector('#appearanceSettings')),
       renderLLMPoolPanel(container.querySelector('#llmPoolPanel')),
       refreshMcpServerPanel(),
       refreshLLMStatus(), refreshSchedulerPanel(), refreshSystemHealth(), refreshUserManagement(), refreshApiKeys(),

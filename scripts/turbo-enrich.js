@@ -108,7 +108,7 @@ async function main() {
   if (!db) { console.error('No DB'); process.exit(1); }
   if (!provider) { console.error('No LLM provider'); process.exit(1); }
   
-  let total = db.prepare("SELECT COUNT(*) as c FROM information_items WHERE id NOT IN (SELECT item_id FROM ai_summaries)").get().c;
+  const total = db.prepare("SELECT COUNT(*) as c FROM information_items WHERE id NOT IN (SELECT item_id FROM ai_summaries)").get().c;
   let totalEnriched = 0;
   const startTime = Date.now();
   
@@ -132,7 +132,6 @@ async function main() {
     const enriched = await enrichBatch(db, items, provider);
     totalEnriched += enriched;
     
-    const elapsed = ((Date.now() - startTime) / 1000).toFixed(0);
     const rate = (totalEnriched / ((Date.now() - startTime) / 1000) * 60).toFixed(1);
     const stillRemaining = db.prepare("SELECT COUNT(*) as c FROM information_items WHERE id NOT IN (SELECT item_id FROM ai_summaries)").get().c;
     const eta = stillRemaining > 0 ? Math.round(stillRemaining / (totalEnriched / ((Date.now() - startTime) / 1000) * 60)) : 0;

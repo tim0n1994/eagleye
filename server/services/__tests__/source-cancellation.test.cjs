@@ -10,8 +10,10 @@ const { setTimeout: sleep } = require('node:timers/promises');
 
 function load(file, mocks = {}, env = {}) {
   const module = { exports: {} };
-  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../..', file), 'utf8'), {
-    module, require: name => name in mocks ? mocks[name] : require(name),
+  const filename = path.resolve(__dirname, '../..', file);
+  const localRequire = require('node:module').createRequire(filename);
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
+    module, require: name => name in mocks ? mocks[name] : localRequire(name),
     process: { env }, console: { log() {}, warn() {}, error() {} },
     AbortController, URL, Buffer, setTimeout, clearTimeout, setInterval, clearInterval,
   }, { filename: file });
@@ -42,6 +44,9 @@ function registry(fetch, env = {}) {
   // module is used so the ALS wrapper runs inside these cancellation cases;
   // the Proxy connectors never call fetchURL, so no network is involved.
   mocks['../services/utils'] = require('../utils');
+  mocks['../services/collection-control'] = load('services/collection-control.js', {
+    '../db/connection': { getDB: () => null },
+  });
   mocks['../db/connection'] = { getDB: () => ({ prepare: () => ({ all: () => [{ slug: 'hacker-news' }, { slug: 'x-following' }] }) }) };
   return { ...load('connectors/index.js', mocks, env), calls };
 }
@@ -237,7 +242,7 @@ test('fetchURL preabort sends no request and midflight abort closes HTTP', async
     const active = new AbortController();
     const incoming = once(server, 'request');
     const pending = utils.fetchURL(url, { signal: active.signal });
-    await incoming;
+    await Promise.race([incoming, pending]);
     active.abort();
     await assert.rejects(pending, { name: 'AbortError' });
     await closed;

@@ -8,8 +8,18 @@ const cache = new Map();
 const qualityCache = new Map();
 parentPort.on('message', ({ id, query }) => {
   try {
-    if (query.view === 'stats') {
-      const data = db.transaction(() => require('./system-stats').getSystemStats(db, { dbPath: workerData.dbPath }))();
+    if (query.view === 'stats' || query.view === 'kg-metrics') {
+      const data = db.transaction(() => {
+        if (query.view === 'kg-metrics') return require('./kg-metrics').getKGMetrics(db);
+        const stats = require('./system-stats').getSystemStats(db, { dbPath: workerData.dbPath });
+        try {
+          stats.kg_workload = require('./kg-metrics').readWorkload(db);
+        } catch (error) {
+          console.warn('[kg-workload]', error.message);
+          stats.kg_workload = null;
+        }
+        return stats;
+      })();
       data.computed_at = new Date().toISOString();
       parentPort.postMessage({ id, data });
       return;

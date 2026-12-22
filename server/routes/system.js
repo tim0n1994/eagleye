@@ -5,7 +5,7 @@
  * Split out of api.js; handlers are unchanged.
  */
 
-const { getDB } = require('../db/connection');
+const { getDB, writerStatus } = require('../db/connection');
 const { getValue, setValue } = require('../db/user-data');
 const { sendJSON, sendError, requireAdmin } = require('./_shared');
 const { readRadar } = require('../services/radar');
@@ -85,12 +85,13 @@ function register(routes) {
   // Read-only; no timers. Source counts come from stored health_status fields
   // (migration 037); the LLM block aggregates llm_request_events (031) without
   // importing LLM internals. The scheduler owns refreshing health_status.
-  routes['/api/system/degradation'] = (_req, res) => {
+  routes['/api/system/degradation'] = (req, res) => {
     const db = getDB();
     if (!db) return sendError(res, 500, 'Database not available');
     sendJSON(res, 200, {
       status: 'ok',
       time: new Date().toISOString(),
+      ...(req.user?.role === 'admin' ? { sqlite_writer: writerStatus() } : {}),
       sources: healthDistribution(db),
       llm: llmErrorClassSummary(db),
     });

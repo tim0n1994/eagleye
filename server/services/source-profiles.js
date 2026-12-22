@@ -9,7 +9,7 @@
 // Time-windowing reuses the canonical digest_date (YYYY-MM-DD) comparison
 // convention established in topic-graph.js.
 
-const { getDB } = require('../db/connection');
+const { getDB, writeTransaction } = require('../db/connection');
 const { burstScore } = require('./kleinberg');
 const { normalizeDigestDate, todayDigestDate } = require('./date-contract');
 
@@ -98,19 +98,17 @@ function updateSourceProfiles(date = new Date()) {
     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
   `);
 
-  let updated = 0;
-  const tx = db.transaction((entries) => {
-    for (const r of entries) {
-      if (!r.total) continue;
-      const noiseRate = r.noise / r.total;
-      const earlyRate = r.early / r.total;
-      const originalityRate = r.original / r.total;
-      const sourceType = classifySourceType(noiseRate, earlyRate, originalityRate);
-      upsert.run(r.slug, sourceType, earlyRate, noiseRate, originalityRate, r.alpha_hits);
-      updated++;
-    }
+  const profiles = rows.filter(row => row.total).map(r => {
+    const noiseRate = r.noise / r.total;
+    const earlyRate = r.early / r.total;
+    const originalityRate = r.original / r.total;
+    const type = classifySourceType(noiseRate, earlyRate, originalityRate);
+    return [r.slug, type, earlyRate, noiseRate, originalityRate, r.alpha_hits];
   });
-  tx(rows);
+  writeTransaction(db, 'source-profiles', () => {
+    for (const profile of profiles) upsert.run(...profile);
+  });
+  const updated = profiles.length;
 
   console.log(`  📊 Updated source_profiles for ${updated} sources (30d window since ${since}).`);
   return { sources: rows.length, updated };
@@ -173,19 +171,16 @@ function updateEntityMomentum(date = new Date()) {
     const counts = rows.map(r => r.mention_count);
     const { mean, std } = meanStd(counts);
 
-    const tx = db.transaction((entries) => {
-      for (const r of entries) {
-        allEntities.add(r.entity_id);
-        const zscore = std > 0 ? (r.mention_count - mean) / std : 0;
-        upsert.run(
-          r.entity_id, win.name,
-          r.mention_count, r.unique_sources, r.high_quality || 0,
-          Math.round(zscore * 100) / 100
-        );
-        totalRows++;
-      }
+    const momentum = rows.map(r => {
+      allEntities.add(r.entity_id);
+      const zscore = std > 0 ? (r.mention_count - mean) / std : 0;
+      return [r.entity_id, win.name, r.mention_count, r.unique_sources,
+        r.high_quality || 0, Math.round(zscore * 100) / 100];
     });
-    tx(rows);
+    writeTransaction(db, 'entity-momentum', () => {
+      for (const entry of momentum) upsert.run(...entry);
+    });
+    totalRows += momentum.length;
   }
 
   console.log(`  📊 Updated entity_momentum (base): ${totalRows} rows across ${allEntities.size} entities (3 windows).`);
@@ -272,40 +267,42 @@ function computeEntityPhase1Metrics(db) {
     UPDATE entity_momentum SET burst_score = ? WHERE entity_id = ? AND window = '30d'
   `);
 
-  let updated = 0;
-  const tx = db.transaction(() => {
-    for (const [entityId, dayMap] of byEntity) {
-      // Full 30d series (zero-filled) + slice the last 7 for the 7d window.
-      const series30 = dateIndex.map(d => dayMap.get(d) || 0);
-      const series7 = series30.slice(-7);
+  const metrics = [];
+  for (const [entityId, dayMap] of byEntity) {
+    // Full 30d series (zero-filled) + slice the last 7 for the 7d window.
+    const series30 = dateIndex.map(d => dayMap.get(d) || 0);
+    const series7 = series30.slice(-7);
 
-      const c24h = series7[series7.length - 1] || 0;
-      const c7d = series7.reduce((a, b) => a + b, 0);
-      const prev7 = dateIndex.slice(-14, -7).map(d => dayMap.get(d) || 0);
-      const cPrev7d = prev7.reduce((a, b) => a + b, 0);
+    const c24h = series7[series7.length - 1] || 0;
+    const c7d = series7.reduce((a, b) => a + b, 0);
+    const prev7 = dateIndex.slice(-14, -7).map(d => dayMap.get(d) || 0);
+    const cPrev7d = prev7.reduce((a, b) => a + b, 0);
 
-      const growthRate = c7d > 0 || cPrev7d > 0
-        ? clamp(c7d / Math.max(cPrev7d, 1) - 1, -1, 10)
-        : 0;
-      const weekAvg = c7d / 7;
-      const acceleration = weekAvg > 0
-        ? clamp((c24h - weekAvg) / Math.max(weekAvg, 1), -5, 10)
-        : (c24h > 0 ? 1 : 0);
+    const growthRate = c7d > 0 || cPrev7d > 0
+      ? clamp(c7d / Math.max(cPrev7d, 1) - 1, -1, 10)
+      : 0;
+    const weekAvg = c7d / 7;
+    const acceleration = weekAvg > 0
+      ? clamp((c24h - weekAvg) / Math.max(weekAvg, 1), -5, 10)
+      : (c24h > 0 ? 1 : 0);
 
-      // adaptive:true relaxes the burst rate for sparse series so genuinely
-      // accelerating niche entities (low absolute mention count) can register a
-      // burst instead of silently falling back to day-volume velocity.
-      const burst7d = round3(burstScore(series7, { adaptive: true }));
-      const burst30d = round3(burstScore(series30, { adaptive: true }));
+    // adaptive:true relaxes the burst rate for sparse series so genuinely
+    // accelerating niche entities (low absolute mention count) can register a
+    // burst instead of silently falling back to day-volume velocity.
+    const burst7d = round3(burstScore(series7, { adaptive: true }));
+    const burst30d = round3(burstScore(series30, { adaptive: true }));
 
-      update7d.run(round3(growthRate), round3(acceleration), burst7d, cPrev7d, entityId);
-      update30d.run(burst30d, entityId);
-      updated++;
+    metrics.push({ entityId, growth: round3(growthRate), acceleration: round3(acceleration),
+      burst7d, prevCount: cPrev7d, burst30d });
+  }
+  writeTransaction(db, 'entity-momentum-metrics', () => {
+    for (const m of metrics) {
+      update7d.run(m.growth, m.acceleration, m.burst7d, m.prevCount, m.entityId);
+      update30d.run(m.burst30d, m.entityId);
     }
   });
-  tx();
 
-  return { entities: byEntity.size, updated };
+  return { entities: byEntity.size, updated: metrics.length };
 }
 
 module.exports = { updateSourceProfiles, updateEntityMomentum };

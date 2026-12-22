@@ -6,23 +6,10 @@
  * domain; the implementations are unchanged.
  */
 
-const auth = require('../services/auth');
 const { checkAuthAttempt } = require('../services/rate-limit');
 
-// The clean feed aliases in server.js (/watchlist/feed.xml etc.) are rewritten
-// before the /api/ auth gate runs, so handlers they reach cannot assume req.user
-// exists. Personal feeds resolve their owner here instead: session cookie for a
-// browser, ?key=<api key> for an RSS reader, which cannot send cookies.
-function resolveFeedUser(req, parsed) {
-  if (req.user) return req.user;
-  const viaSession = auth.getSessionUser(req);
-  if (viaSession) return viaSession;
-  const key = parsed?.query?.key || '';
-  return key ? auth.getApiKeyOwner(key) : null;
-}
-
 // Admin guard for routes that live outside the /api/admin/ prefix (which
-// server.js gates by path). Returns true when it has already answered.
+// http/access.js gates by path). Returns true when it has already answered.
 function requireAdmin(req, res) {
   if (req.user?.role === 'admin') return false;
   sendError(res, 403, 'Admin access required');
@@ -59,6 +46,13 @@ function sendJSON(res, status, data) {
 
 function sendError(res, status, message) {
   sendJSON(res, status, { error: message });
+}
+
+// runJob can decline intake during maintenance or when storage is unavailable.
+// Do not give callers a success receipt they cannot poll or cancel.
+function sendJobReceipt(res, jobId, details) {
+  if (!jobId) return sendError(res, 503, 'Background job intake unavailable');
+  sendJSON(res, 200, { ...details, job_id: jobId });
 }
 
 // ─── Lightweight in-memory cache for read-heavy endpoints ──────────────
@@ -132,10 +126,10 @@ function ftsSearch(db, q, limit) {
 module.exports = {
   sendJSON,
   sendError,
+  sendJobReceipt,
   readBody,
   requireAdmin,
   authThrottled,
-  resolveFeedUser,
   cacheGet,
   cacheSet,
   cacheInvalidate,

@@ -9,13 +9,14 @@
  */
 
 const { BaseConnector, classifyFetchError } = require('./base');
-const { fetchURL } = require('../services/utils');
+const { fetchURL, currentFetchDeadline } = require('../services/utils');
 const userData = require('../db/user-data');
 const { isWithinFetchWindow, compactDigestDate, todayDigestDate } = require('../services/date-contract');
 
 // Known RSS/news sources for humanoid robotics companies
+const TESLA_BLOG = 'https://www.tesla.cn/blog';
 const HUMAN_NEWS_SOURCES = [
-  { name: 'Tesla Optimus', url: 'https://www.tesla.cn/blog', type: 'scrape' },
+  { name: 'Tesla Optimus', url: TESLA_BLOG, type: 'scrape', gzip: true },
   { name: 'Figure AI', url: 'https://www.figure.ai/news', type: 'scrape' },
   { name: '1X Technologies', url: 'https://www.1x.tech/discover', type: 'scrape' },
   { name: 'Agility Robotics', url: 'https://www.agilityrobotics.com/press-releases', articlePath: '/content/', type: 'scrape' },
@@ -31,9 +32,52 @@ const HUMAN_FEEDS = [
   { name: 'Engineered Arts', url: 'https://media.engineeredarts.com/feed/', type: 'rss' },
   { name: 'IEEE Spectrum Robotics', url: 'https://spectrum.ieee.org/feeds/topic/robotics.rss', type: 'rss' },
   { name: 'TechCrunch Robotics', url: 'https://techcrunch.com/category/robotics/feed/', type: 'rss' },
-  { name: 'The Robot Report', url: 'https://www.therobotreport.com/feed/', type: 'rss' },
+  { name: 'The Robot Report', url: 'https://www.therobotreport.com/feed/', type: 'rss',
+    streamId: 'feed/http://www.therobotreport.com/feed' },
   { name: 'Humanoid History', url: 'https://humanoidhistory.substack.com/feed', type: 'rss' },
 ];
+
+// Tesla puts the heading and publication day next to a generic “继续阅读”
+// link. Its blog mixes English and Chinese posts, including non-robotics news.
+function teslaTeasers(html) {
+  const $ = require('cheerio').load(html);
+  const posts = new Map();
+  function add(href, title, summary, date) {
+    if (typeof href !== 'string' || !href || !title) return;
+    let url;
+    try { url = new URL(href, TESLA_BLOG); } catch { return; }
+    if (url.origin !== new URL(TESLA_BLOG).origin || !url.pathname.startsWith('/blog/')) return;
+    const key = url.origin + url.pathname.replace(/\/$/, '');
+    const cn = date.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+    const en = date.match(/[A-Za-z]+ \d{1,2}, \d{4}/);
+    const day = cn ? Date.UTC(+cn[1], +cn[2] - 1, +cn[3]) : en && Date.parse(en[0] + ' UTC');
+    if (!Number.isFinite(day) && posts.get(key)?.publishedAt) return;
+    posts.set(key, {
+      title,
+      summary,
+      publishedAt: Number.isFinite(day) ? new Date(day).toISOString().slice(0, 10) : null,
+    });
+  }
+  $('.tcl-article-teaser').each((_, el) => {
+    const card = $(el);
+    add(card.find('a[href*="/blog/"]').first().attr('href'),
+      card.find('.tcl-article-teaser__heading').text().trim(),
+      card.find('.tcl-article-teaser__article-summary p').text().trim(),
+      card.find('.tcl-article-teaser__published-date').text());
+  });
+  $('script[type="application/json"][data-info^="react-data-list_view_"]').each((_, el) => {
+    let payload;
+    try { payload = JSON.parse($(el).html()); } catch { return; }
+    const data = payload?.data;
+    if (data?.engine !== 'blog_posts' || !Array.isArray(data.items)) return;
+    for (const post of data.items) {
+      if (typeof post?.heading !== 'string' || typeof post.published_date !== 'string') continue;
+      const summary = typeof post.summary === 'string' ? $('<div>').html(post.summary).text().trim() : '';
+      add(post.url, post.heading.trim(), summary, post.published_date);
+    }
+  });
+  return posts;
+}
 
 class HumanoidConnector extends BaseConnector {
   constructor() {
@@ -52,22 +96,21 @@ class HumanoidConnector extends BaseConnector {
     };
     const coolingDown = source => {
       const state = endpointState[source.url];
-      if (!state || Date.parse(state.next_retry_at) <= Date.now()) return false;
+      if (!state || Date.parse(state.next_retry_at) <= Date.now()) return null;
       stats.deferred = (stats.deferred || 0) + 1;
-      defer(source, state);
-      return true;
+      return state;
     };
     const failed = (source, err) => {
       signal?.throwIfAborted();
       const failures = (endpointState[source.url]?.failures || 0) + 1;
       const blocked = [401, 403, 429].includes(Number(err.upstreamStatus));
       const hours = Math.min(blocked ? 24 : 6, (blocked ? 6 : 0.5) * 2 ** Math.min(failures - 1, 5));
-      const state = { failures, error: err.message.slice(0, 240), error_class: classifyFetchError(err),
+      const state = { failures, error: err.message.slice(0, 240), error_class: classifyFetchError(err), http_status: err.upstreamStatus,
         next_retry_at: new Date(Date.now() + hours * 3600000).toISOString() };
       endpointState[source.url] = state;
       userData.setValue('humanoid_endpoint_state', endpointState);
-      defer(source, state);
       console.error(`[${this.slug}] ${source.type} failed (${source.name} ${source.url}):`, err.message);
+      return state;
     };
     const recovered = source => {
       if (endpointState[source.url]) {
@@ -82,26 +125,53 @@ class HumanoidConnector extends BaseConnector {
     // Fetch from RSS feeds
     for (const source of HUMAN_FEEDS) {
       signal?.throwIfAborted();
-      if (coolingDown(source)) continue;
-      stats.requested = (stats.requested || 0) + 1;
-      try {
-        const xml = await fetchURL(source.url, { signal });
-        const parsed = this._parseRSS(xml, dateStr, source.name);
-        items.push(...parsed);
-        succeeded++;
-        recovered(source);
-      } catch (err) {
-        failed(source, err);
+      let failure = coolingDown(source);
+      if (!failure) {
+        stats.requested = (stats.requested || 0) + 1;
+        try {
+          const xml = await fetchURL(source.url, { signal });
+          items.push(...this._parseRSS(xml, dateStr, source.name));
+          succeeded++;
+          recovered(source);
+          continue;
+        } catch (err) {
+          failure = failed(source, err);
+        }
       }
+      // Keep the publisher's retry clock independent of the syndicated copy.
+      if (source.streamId && (failure.http_status === 403 || /^Upstream 403:/.test(failure.error))) {
+        stats.requested = (stats.requested || 0) + 1;
+        try {
+          const url = 'https://cloud.feedly.com/v3/streams/contents?streamId='
+            + encodeURIComponent(source.streamId) + '&count=35';
+          const deadline = Math.min(currentFetchDeadline() ?? Infinity, Date.now() + 12000);
+          const body = await fetchURL(url, { signal, timeoutMs: 12000, deadline });
+          const articles = this._parseSyndicatedRSS(body, dateStr, source);
+          items.push(...articles);
+          (stats.fallbacks ||= []).push({ source: source.name, via: 'feedly', items: articles.length,
+            primary_status: 403, next_retry_at: failure.next_retry_at });
+          console.log(`[${this.slug}] ${source.name}: ${articles.length} syndicated posts via Feedly (primary 403)`);
+          succeeded++;
+          continue;
+        } catch (err) {
+          signal?.throwIfAborted();
+          failure = { ...failure, error: 'Primary 403, Feedly: ' + err.message.slice(0, 180) };
+        }
+      }
+      defer(source, failure);
     }
 
     // Scrape company news pages
     for (const source of HUMAN_NEWS_SOURCES) {
       signal?.throwIfAborted();
-      if (coolingDown(source)) continue;
+      const cooldown = coolingDown(source);
+      if (cooldown) {
+        defer(source, cooldown);
+        continue;
+      }
       stats.requested = (stats.requested || 0) + 1;
       try {
-        const body = await fetchURL(source.url, { signal });
+        const body = await fetchURL(source.url, { signal, gzip: source.gzip });
         const parsed = source.type === 'json'
           ? this._parseFourier(body, dateStr)
           : this._scrapePage(body, dateStr, source.name, source.url, source.articlePath);
@@ -109,11 +179,37 @@ class HumanoidConnector extends BaseConnector {
         succeeded++;
         recovered(source);
       } catch (err) {
-        failed(source, err);
+        defer(source, failed(source, err));
       }
     }
 
     if (!succeeded) throw new Error('All humanoid news endpoints failed');
+    return items;
+  }
+
+  _parseSyndicatedRSS(body, dateStr, source) {
+    const feed = JSON.parse(body);
+    if (feed.id !== source.streamId || !Array.isArray(feed.items)) throw new Error('Invalid syndication feed');
+    const origin = new URL(source.url).origin;
+    const items = [];
+    for (const article of feed.items) {
+      if (article.origin?.streamId !== source.streamId || !article.title?.trim()
+        || !Number.isFinite(article.published) || !isWithinFetchWindow(article.published)) continue;
+      let link;
+      try { link = new URL(article.alternate?.[0]?.href); } catch { continue; }
+      if (link.origin !== origin || link.username || link.password || link.pathname === '/') continue;
+      const summary = require('cheerio').load(article.summary?.content || '');
+      items.push({
+        ...this.normalize({
+          title: article.title.trim(), url: link.href,
+          description: summary('p').first().text().trim().slice(0, 2000),
+          publishedAt: new Date(article.published).toISOString(),
+          sourcePayload: { company: source.name, feed_type: 'rss', via: 'feedly', category: 'humanoid-robotics' },
+        }),
+        digest_date: dateStr,
+      });
+    }
+    if (!items.length) throw new Error('No recent articles from the publisher');
     return items;
   }
 
@@ -198,16 +294,27 @@ class HumanoidConnector extends BaseConnector {
     if (dateStr !== todayStr) return items; // Only scrape for the current local day
 
     // Try to extract article links and titles
+    const tesla = pageUrl === TESLA_BLOG;
+    const teasers = tesla && /tcl-article-teaser|react-data-list_view_/.test(html) ? teslaTeasers(html) : null;
     const articleRegex = /<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-    let match;
+    function* links() {
+      // Structured listings carry dates. A second, undated anchor for the
+      // same article must not put an expired post back into the feed.
+      if (teasers) {
+        for (const href of teasers.keys()) yield [href];
+        return;
+      }
+      for (const [, href, label] of html.matchAll(articleRegex)) yield [href, label];
+    }
     const seen = new Set();
+    let listed = 0;
 
-    while ((match = articleRegex.exec(html)) !== null) {
-      let href = match[1];
-      const text = match[2].replace(/<[^>]*>/g, '').trim();
+    for (let [href, label] of links()) {
+      const teaser = teasers?.get(href);
+      const text = teaser?.title || label.replace(/<[^>]*>/g, '').trim();
 
       // Filter for meaningful article links
-      if (!text || text.length < 15) continue;
+      if (!text || (!teaser && text.length < 15)) continue;
       if (href.startsWith('#') || href.startsWith('javascript:')) continue;
 
       // Resolve relative URLs
@@ -229,6 +336,13 @@ class HumanoidConnector extends BaseConnector {
           articleUrl.pathname.replace(/\/$/, '') === listingPath ||
           /\/category\//.test(articleUrl.pathname)) continue;
 
+      if (tesla) {
+        listed++;
+        const subject = [text, teaser?.summary, articleUrl.pathname].join(' ');
+        if (!/\b(?:optimus|tesla[ -]?bot|humanoids?)\b|人[形型]机器人|擎天柱|特斯拉机器人/i.test(subject)) continue;
+        if (teaser?.publishedAt && !isWithinFetchWindow(teaser.publishedAt)) continue;
+      }
+
       const key = text.slice(0, 50);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -237,9 +351,9 @@ class HumanoidConnector extends BaseConnector {
         ...this.normalize({
           title: text,
           url: href,
-          description: `${companyName} news: ${text}`,
+          description: teaser?.summary || `${companyName} news: ${text}`,
           // A listing without an article date does not establish publication time.
-          publishedAt: null,
+          publishedAt: teaser?.publishedAt || null,
           sourcePayload: {
             company: companyName,
             scraped_from: pageUrl,
@@ -256,6 +370,7 @@ class HumanoidConnector extends BaseConnector {
       if (items.length >= 5) break;
     }
 
+    if (tesla && !listed) throw new Error('No recognizable articles on Tesla blog');
     return items;
   }
 }

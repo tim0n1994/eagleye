@@ -68,50 +68,30 @@ async function buildTopicGraph(date, opts = {}) {
 
   try {
     const deep = opts.deep === true || process.env.TOPIC_GRAPH_DEEP === 'true';
-    if (!deep) {
-      console.log('  Fast mode: using LLM topic/entity edges, skipping embeddings.');
-      const edgeResult = updateGraphEdges(db, date);
-      const growthResult = updateGrowthScores(db, date);
-      const result = {
-        mode: 'fast',
-        embeddings_generated: 0,
-        items_matched: 0,
-        candidates_detected: 0,
-        edges_updated: edgeResult,
-        scores_updated: growthResult,
-      };
-      console.log(`  ✅ Topic graph fast build:`, JSON.stringify(result));
-      return result;
-    }
-
-    // Step 1: Generate embeddings for items without them
-    console.log('  Step 1: Generating embeddings...');
-    const embedResult = await generateMissingEmbeddings(db, date);
-
-    // Step 2: Match items to topics using embedding similarity
-    console.log('  Step 2: Matching items to topics...');
-    const matchResult = await matchItemsToTopics(db, date);
-
-    // Step 3: Detect candidate topics
-    console.log('  Step 3: Detecting candidate topics...');
-    const candidateResult = detectCandidateTopics(db, date);
-
-    // Step 4: Update graph edges
-    console.log('  Step 4: Updating graph edges...');
-    const edgeResult = updateGraphEdges(db, date);
-
-    // Step 5: Update growth scores
-    console.log('  Step 5: Updating growth scores...');
-    const growthResult = updateGrowthScores(db, date);
-
-    const result = {
-      embeddings_generated: embedResult,
-      items_matched: matchResult,
-      candidates_detected: candidateResult,
-      edges_updated: edgeResult,
-      scores_updated: growthResult,
+    const check = () => {
+      opts.signal?.throwIfAborted();
+      if (opts.jobId && require('./jobs').isJobExecutionStopped(opts.jobId)) throw new Error('Graph job no longer active');
     };
-
+    check();
+    // Remote embedding calls do not need to exclude other graph writers.
+    const embeddings = deep ? await generateMissingEmbeddings(db, date, opts.signal, check) : 0;
+    const publish = async signal => {
+      signal?.throwIfAborted();
+      check();
+      const matched = deep ? await matchItemsToTopics(db, date) : 0;
+      signal?.throwIfAborted();
+      return {
+        ...(!deep && { mode: 'fast' }),
+        embeddings_generated: embeddings,
+        items_matched: matched,
+        candidates_detected: deep ? detectCandidateTopics(db, date) : 0,
+        edges_updated: updateGraphEdges(db, date),
+        scores_updated: updateGrowthScores(db, date),
+      };
+    };
+    const result = db.memory
+      ? await publish(opts.signal)
+      : await require('./graph-lock').withGraphLock(opts.signal, publish);
     console.log(`  ✅ Topic graph built:`, JSON.stringify(result));
     return result;
   } catch (err) {
@@ -126,7 +106,7 @@ async function buildTopicGraph(date, opts = {}) {
  * Generate embeddings for items that don't have them yet.
  * Uses the semantic fingerprint fallback if no embedding API is available.
  */
-async function generateMissingEmbeddings(db, date) {
+async function generateMissingEmbeddings(db, date, signal, check) {
   const items = db.prepare(`
     SELECT i.id, i.title, i.original_summary, i.content_text
     FROM information_items i
@@ -135,10 +115,10 @@ async function generateMissingEmbeddings(db, date) {
     LIMIT 50
   `).all(date);
 
-  return processEmbeddingsBatch(db, items);
+  return processEmbeddingsBatch(db, items, signal, check);
 }
 
-async function processEmbeddingsBatch(db, items) {
+async function processEmbeddingsBatch(db, items, signal, check) {
   if (items.length === 0) return 0;
 
   let generated = 0;
@@ -146,6 +126,7 @@ async function processEmbeddingsBatch(db, items) {
     && !!(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
 
   for (const item of items) {
+    check();
     try {
       const text = [
         item.title || '',
@@ -156,7 +137,8 @@ async function processEmbeddingsBatch(db, items) {
       let embedding;
 
       if (hasApi) {
-        embedding = await generateEmbedding(text);
+        embedding = await generateEmbedding(text, signal);
+        check();
       }
 
       // Fallback to semantic fingerprint
@@ -174,6 +156,7 @@ async function processEmbeddingsBatch(db, items) {
         await new Promise(r => setTimeout(r, 500));
       }
     } catch (err) {
+      check();
       console.error(`  ⚠  Embedding failed for item ${item.id?.slice(0, 8)}:`, err.message);
     }
   }
@@ -225,23 +208,24 @@ async function matchItemsToTopics(db, date) {
 
     // Assign to topic if above threshold
     if (bestTopic && bestScore >= SIMILARITY_THRESHOLD) {
-      const insertTopic = db.prepare(`
-        INSERT OR IGNORE INTO item_topics (item_id, topic_id, relevance, assigned_by)
-        VALUES (?, ?, ?, 'embedding')
-      `);
-      insertTopic.run(item.id, bestTopic.id, bestScore);
+      db.transaction(() => {
+        const insertTopic = db.prepare(`
+          INSERT OR IGNORE INTO item_topics (item_id, topic_id, relevance, assigned_by)
+          VALUES (?, ?, ?, 'embedding')
+        `);
+        insertTopic.run(item.id, bestTopic.id, bestScore);
 
-      // Create graph edge
-      const edgeId = generateId();
-      const evidenceIds = JSON.stringify([item.id]);
-      db.prepare(`
-        INSERT OR IGNORE INTO graph_edges (id, from_type, from_id, to_type, to_id, edge_type, weight, evidence_item_ids, first_seen_at, last_seen_at)
-        VALUES (?, 'item', ?, 'topic', ?, 'item_belongs_topic', ?, ?, datetime('now'), datetime('now'))
-      `).run(edgeId, item.id, bestTopic.id, bestScore, evidenceIds);
+        // Create graph edge
+        const edgeId = generateId();
+        const evidenceIds = JSON.stringify([item.id]);
+        db.prepare(`
+          INSERT OR IGNORE INTO graph_edges (id, from_type, from_id, to_type, to_id, edge_type, weight, evidence_item_ids, first_seen_at, last_seen_at)
+          VALUES (?, 'item', ?, 'topic', ?, 'item_belongs_topic', ?, ?, datetime('now'), datetime('now'))
+        `).run(edgeId, item.id, bestTopic.id, bestScore, evidenceIds);
 
-      // Update topic last_seen_at
-      db.prepare(`UPDATE topics SET last_seen_at = datetime('now') WHERE id = ?`).run(bestTopic.id);
-
+        // Update topic last_seen_at
+        db.prepare(`UPDATE topics SET last_seen_at = datetime('now') WHERE id = ?`).run(bestTopic.id);
+      }).immediate();
       matched++;
     }
   }
@@ -394,59 +378,57 @@ function updateGraphEdges(db, _date) {
   let edgeCount = 0;
 
   // 4a: Entity co-occurrence edges
-  // If two entities frequently appear in the same items, create entity_related_entity edges
+  // Materialize only the IDs involved in the join. Fetch missing pairs in one
+  // pass instead of issuing a separate existence query for every known pair.
   const entityPairs = db.prepare(`
-    SELECT e1.to_id as entity1_id, e2.to_id as entity2_id, COUNT(*) as co_occurrences
-    FROM graph_edges e1
-    JOIN graph_edges e2 ON e1.from_id = e2.from_id AND e1.from_type = 'item' AND e2.from_type = 'item'
-    WHERE e1.edge_type = 'item_mentions_entity'
-      AND e2.edge_type = 'item_mentions_entity'
-      AND e1.to_id < e2.to_id
-    GROUP BY e1.to_id, e2.to_id
-    HAVING co_occurrences >= 2
+    WITH mentions AS MATERIALIZED (
+      SELECT from_id, to_id FROM graph_edges
+      WHERE from_type = 'item' AND edge_type = 'item_mentions_entity'
+    ), pairs AS (
+      SELECT a.to_id AS entity1_id, b.to_id AS entity2_id, COUNT(*) AS co_occurrences
+      FROM mentions a JOIN mentions b ON a.from_id = b.from_id AND a.to_id < b.to_id
+      GROUP BY a.to_id, b.to_id HAVING COUNT(*) >= 2
+    ), existing AS MATERIALIZED (
+      SELECT from_id, to_id FROM graph_edges
+      WHERE from_type = 'entity' AND to_type = 'entity' AND edge_type = 'entity_related_entity'
+    )
+    SELECT p.entity1_id AS a, p.entity2_id AS b, p.co_occurrences AS frequency FROM pairs p
+    LEFT JOIN existing e ON e.from_id = p.entity1_id AND e.to_id = p.entity2_id
+    WHERE e.from_id IS NULL
   `).all();
 
-  for (const pair of entityPairs) {
-    const existing = db.prepare(`
-      SELECT id FROM graph_edges 
-      WHERE from_type = 'entity' AND from_id = ? AND to_type = 'entity' AND to_id = ? AND edge_type = 'entity_related_entity'
-    `).get(pair.entity1_id, pair.entity2_id);
-
-    if (!existing) {
-      const edgeId = generateId();
-      db.prepare(`
-        INSERT INTO graph_edges (id, from_type, from_id, to_type, to_id, edge_type, weight, evidence_item_ids, first_seen_at, last_seen_at)
-        VALUES (?, 'entity', ?, 'entity', ?, 'entity_related_entity', ?, ?, datetime('now'), datetime('now'))
-      `).run(edgeId, pair.entity1_id, pair.entity2_id, Math.min(pair.co_occurrences / 10, 1), '[]');
-      edgeCount++;
+  const insert = db.prepare(`
+    INSERT INTO graph_edges (id, from_type, from_id, to_type, to_id, edge_type, weight, evidence_item_ids, first_seen_at, last_seen_at)
+    SELECT @id, @type, @a, @type, @b, @edge, @weight, '[]', datetime('now'), datetime('now')
+    WHERE NOT EXISTS (
+      SELECT 1 FROM graph_edges WHERE from_type = @type AND from_id = @a
+        AND to_type = @type AND to_id = @b AND edge_type = @edge
+    )
+  `);
+  const writePairs = db.transaction(rows => {
+    for (const row of rows) edgeCount += insert.run(row).changes;
+  });
+  function addPairs(type, pairs, scale) {
+    for (let start = 0; start < pairs.length; start += 64) {
+      const rows = pairs.slice(start, start + 64).map(({ a, b, frequency }) => ({
+        id: generateId(), type, a, b, edge: type + '_related_' + type, weight: Math.min(frequency / scale, 1),
+      }));
+      writePairs.immediate(rows);
     }
   }
+  addPairs('entity', entityPairs, 10);
 
   // 4b: Topic relationship edges (topic_related_topic)
   // Topics that share many items are related
   const topicPairs = db.prepare(`
-    SELECT t1.topic_id as topic1_id, t2.topic_id as topic2_id, COUNT(*) as shared_items
+    SELECT t1.topic_id AS a, t2.topic_id AS b, COUNT(*) AS frequency
     FROM item_topics t1
     JOIN item_topics t2 ON t1.item_id = t2.item_id AND t1.topic_id < t2.topic_id
     GROUP BY t1.topic_id, t2.topic_id
-    HAVING shared_items >= 2
+    HAVING frequency >= 2
   `).all();
 
-  for (const pair of topicPairs) {
-    const existing = db.prepare(`
-      SELECT id FROM graph_edges 
-      WHERE from_type = 'topic' AND from_id = ? AND to_type = 'topic' AND to_id = ? AND edge_type = 'topic_related_topic'
-    `).get(pair.topic1_id, pair.topic2_id);
-
-    if (!existing) {
-      const edgeId = generateId();
-      db.prepare(`
-        INSERT INTO graph_edges (id, from_type, from_id, to_type, to_id, edge_type, weight, evidence_item_ids, first_seen_at, last_seen_at)
-        VALUES (?, 'topic', ?, 'topic', ?, 'topic_related_topic', ?, ?, datetime('now'), datetime('now'))
-      `).run(edgeId, pair.topic1_id, pair.topic2_id, Math.min(pair.shared_items / 5, 1), '[]');
-      edgeCount++;
-    }
-  }
+  addPairs('topic', topicPairs, 5);
 
   console.log(`  📡 Created/updated ${edgeCount} graph edges`);
   return edgeCount;
@@ -467,32 +449,33 @@ function updateGrowthScores(db, date = new Date()) {
   const v1Topics = db.prepare('SELECT id, slug, name FROM topics WHERE status = ?').all('active');
   const v2Topics = db.prepare("SELECT id, slug, name FROM dynamic_topics WHERE status != 'inactive'").all();
   const allInfo = [...v1Topics.map(t => ({ ...t, isV2: false })), ...v2Topics.map(t => ({ ...t, isV2: true }))];
-  let updated = 0;
-
-  for (const topic of allInfo) {
-    const topicId = topic.id;
-    const tableName = topic.isV2 ? 'item_topic_assignments' : 'item_topics';
-
-    const items7d = db.prepare(`
-      SELECT COUNT(*) as count, 
-        AVG(i.score) as avg_score,
-        COUNT(DISTINCT i.source_id) as source_count
-      FROM ${tableName} it
-      JOIN information_items i ON it.item_id = i.id
-      WHERE it.topic_id = ? AND i.digest_date >= ?
-    `).get(topicId, digestDateDaysAgo(date, 7));
+  const since = digestDateDaysAgo(date, 7);
+  // Start from the indexed date window and use the assignment's item_id
+  // prefix. Scanning all assignments for each topic blocked the scheduler.
+  function counts(table, dynamic) {
+    const rows = db.prepare(`
+      SELECT it.topic_id, COUNT(*) AS count, AVG(i.score) AS avg_score,
+        COUNT(DISTINCT i.source_id) AS source_count
+      FROM information_items i CROSS JOIN ${table} it ON it.item_id = i.id
+      WHERE i.digest_date >= ? ${dynamic ? "AND it.topic_kind = 'dynamic'" : ''}
+      GROUP BY it.topic_id
+    `).all(since);
+    return new Map(rows.map(row => [row.topic_id, row]));
+  }
+  const legacy = v1Topics.length && counts('item_topics', false);
+  const dynamic = v2Topics.length && counts('item_topic_assignments', true);
+  const degree = db.prepare(`
+    SELECT COUNT(*) AS count FROM graph_edges
+    WHERE (from_type = 'topic' AND from_id = ?) OR (to_type = 'topic' AND to_id = ?)
+  `);
+  const scores = allInfo.map(topic => {
+    const items7d = (topic.isV2 ? dynamic : legacy).get(topic.id);
 
     const itemCount = items7d?.count || 0;
     const avgScore = items7d?.avg_score || 0;
     const sourceCount = items7d?.source_count || 0;
 
-    // Graph degree (number of edges)
-    const degree = db.prepare(`
-      SELECT COUNT(*) as count FROM graph_edges 
-      WHERE (from_type = 'topic' AND from_id = ?) OR (to_type = 'topic' AND to_id = ?)
-    `).get(topic.id, topic.id);
-
-    const graphDegree = degree?.count || 0;
+    const graphDegree = degree.get(topic.id, topic.id).count;
 
     // Compute growth score
     const growthScore = 
@@ -502,15 +485,18 @@ function updateGrowthScores(db, date = new Date()) {
       Math.min(graphDegree / 20, 1) * 0.15 +
       0.10;
 
-    const score = Math.round(growthScore * 100) / 100;
-    if (topic.isV2) {
-      db.prepare(`UPDATE dynamic_topics SET growth_score = ? WHERE id = ?`).run(score, topicId);
-    } else {
-      db.prepare(`UPDATE topics SET growth_score = ? WHERE id = ?`).run(score, topicId);
-    }
+    return { ...topic, score: Math.round(growthScore * 100) / 100 };
+  });
 
-    updated++;
-  }
+  // Keep the write lock only for the final batch and publish scores atomically.
+  const updateLegacy = v1Topics.length && db.prepare('UPDATE topics SET growth_score = ? WHERE id = ?');
+  const updateDynamic = v2Topics.length && db.prepare('UPDATE dynamic_topics SET growth_score = ? WHERE id = ?');
+  db.transaction(() => {
+    for (const topic of scores) {
+      (topic.isV2 ? updateDynamic : updateLegacy).run(topic.score, topic.id);
+    }
+  }).immediate();
+  const updated = scores.length;
 
   console.log(`  📡 Updated growth scores for ${updated} topics (v1: ${v1Topics.length}, v2: ${v2Topics.length})`);
   return updated;
@@ -609,11 +595,18 @@ function getFullGraph() {
     FROM topics WHERE status = 'active' ORDER BY growth_score DESC LIMIT 30
   `).all();
 
-  // Top entities as secondary nodes
+  // Count matching edges in one pass. Legacy entity IDs have integer affinity,
+  // while edge IDs are text and can contain equivalent numeric forms.
   const entities = db.prepare(`
-    SELECT e.id, e.name as label, 'entity' as type, 
-      (SELECT COUNT(*) FROM graph_edges WHERE to_type = 'entity' AND to_id = e.id) as weight
-    FROM entities e 
+    WITH edge_weights AS (
+      SELECT matched.id, COUNT(*) AS weight
+      FROM graph_edges g
+      JOIN entities matched ON matched.id = g.to_id
+      WHERE g.to_type = 'entity'
+      GROUP BY matched.id
+    )
+    SELECT e.id, e.name AS label, 'entity' AS type, COALESCE(w.weight, 0) AS weight
+    FROM entities e LEFT JOIN edge_weights w ON w.id = e.id
     ORDER BY weight DESC LIMIT 50
   `).all();
 

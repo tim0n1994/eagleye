@@ -173,11 +173,6 @@ export function wireSettingsHandlers() {
     el.innerHTML = html;
   }
 
-  function hideStream(op) {
-    const el = document.querySelector(`[data-op-stream="${op}"]`);
-    if (el) { el.hidden = true; el.innerHTML = ''; }
-  }
-
   function setOpRunning(op, running) {
     const row = document.querySelector(`[data-op-row="${op}"]`);
     if (!row) return;

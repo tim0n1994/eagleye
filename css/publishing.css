@@ -58,6 +58,37 @@
 .pub-start p { max-width: 520px; }
 .pub-draft-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--rule); }
 .pub-draft-heading h2 { font-size: 25px; line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
+.pub-angles { margin: 16px 0; border: 1px solid var(--rule); border-radius: 10px; background: var(--bg-side); overflow: hidden; }
+.pub-angles > summary { display: flex; gap: 10px; align-items: baseline; padding: 14px 18px; font-size: 15px; color: var(--fg); }
+.pub-angles > summary::-webkit-details-marker { display: none; }
+.pub-angles > summary:focus-visible { outline-offset: -3px; }
+.pub-angles > summary small, .pub-angle-disclosure { color: var(--fg-mute); font-size: 12px; }
+.pub-angle-disclosure { margin-inline-start: auto; white-space: nowrap; }
+.pub-angle-disclosure::after { content: ''; display: inline-block; border: solid currentColor; border-width: 0 1px 1px 0; width: 5px; height: 5px; margin-inline-start: 7px; vertical-align: .2em; transform: rotate(45deg); }
+.pub-angles[open] .pub-angle-disclosure::after { transform: rotate(225deg); vertical-align: 0; }
+.pub-angles:not([open]) .pub-angle-disclosure span:first-child, .pub-angles[open] .pub-angle-disclosure span:last-child { display: none; }
+.pub-angles ol { list-style: none; padding: 0; margin: 0; }
+.pub-angle-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 10px 12px; padding: 15px 18px; border-top: 1px solid var(--rule); }
+.pub-angle-row.is-current { box-shadow: inset 3px 0 var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--bg-side)); }
+.pub-angle-index { font: 12px var(--font-mono); color: var(--fg-mute); }
+.pub-angle-thesis { overflow-wrap: anywhere; font-size: 14px; line-height: 1.7; font-weight: 500; }
+.pub-angle-row.is-current .pub-angle-thesis { font-weight: 600; }
+.pub-angle-row.is-current .pub-angle-index, .pub-angle-badge, .pub-angle-reason strong { color: var(--accent); }
+.pub-angle-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.pub-angle-badge { font-size: 12px; }
+.pub-angle-controls button { background: transparent; border-color: var(--rule-light); }
+.pub-angle-reason { grid-column: 2 / -1; margin: 0; font-size: 13px; line-height: 1.75; color: var(--fg-dim); overflow-wrap: anywhere; }
+.pub-angle-reason strong { margin-inline-end: 8px; font-size: 12px; }
+.pub-angle-footer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; padding: 12px 18px; border-top: 1px solid var(--rule); font-size: 12px; color: var(--fg-mute); }
+.pub-angle-footer button { margin-inline-start: auto; min-height: 0; padding: 2px 0; border: 0; color: var(--accent); background: transparent; }
+.pub-angle-footer [data-angle-status] { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.pub-angle-footer [data-angle-status]:empty { display: none; }
+@media (max-width: 600px) {
+  .pub-angles > summary, .pub-angle-row, .pub-angle-footer { padding: 12px; }
+  .pub-angle-row { grid-template-columns: 20px minmax(0, 1fr); gap: 8px; }
+  .pub-angle-controls { grid-column: 2; align-items: flex-start; }
+  .pub-angle-footer button { margin-inline-start: 0; }
+}
 [data-pub-save-state] { white-space: nowrap; font-size: 11px; color: var(--fg-mute); padding-top: 4px; }
 .pub-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
 .pub-theme { display: inline-flex; gap: 8px; align-items: center; color: var(--fg-dim); font-size: 11px; }

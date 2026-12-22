@@ -9,13 +9,15 @@ const { getDB } = require('../db/connection');
 const { runJob, JOB_TYPES } = require('../services/jobs');
 const { getLLMConfig, saveLLMConfig, clearLLMConfig, parsePastedLLMConfig, maskSecret, testLLMConfig } = require('../services/llm-provider');
 const { getProviderInfo } = require('../services/llm-provider');
-const { sendJSON, sendError, requireAdmin } = require('./_shared');
+const { sendJSON, sendJobReceipt, sendError, requireAdmin } = require('./_shared');
 
 function register(routes) {
   require('./llm-pool')(routes);
+  require('./appearance')(routes);
 
   // --- X Following Config: GET / PUT ---
-  const { readXFollowingConfig, writeXFollowingConfig, getBlocklistArray, writeBlocklist, readBlocklist } = require('../services/x-following-config');
+  const { readXFollowingConfig, writeXFollowingConfig, getBlocklistArray, writeBlocklist,
+    readBlocklist, purgeBlockedSignalScores } = require('../services/x-following-config');
 
   routes['/api/settings/x-following'] = (req, res, _parsed) => {
     const method = req.method.toUpperCase();
@@ -71,23 +73,9 @@ function register(routes) {
     }
     const db = getDB();
     if (!db) return sendError(res, 500, 'Database not available');
-    // Build LIKE patterns for blocked handles stored as '@handle' in author.
-    const handles = [...blocklist];
-    const purged = db.transaction((hs) => {
-      let total = 0;
-      for (const h of hs) {
-        const likeAuthor = `@${h}%`;
-        const r = db.prepare(`
-          DELETE FROM signal_scores WHERE item_id IN (
-            SELECT id FROM information_items WHERE author LIKE ?
-          )
-        `).run(likeAuthor);
-        total += r.changes;
-      }
-      return total;
-    })(handles);
-    console.log(`  🧹 Cleaned ${purged} signal_scores for ${handles.length} blocked handles`);
-    sendJSON(res, 200, { status: 'ok', purged, blocked_handles: handles.length });
+    const purged = purgeBlockedSignalScores(db, blocklist);
+    console.log(`  🧹 Cleaned ${purged} signal_scores for ${blocklist.size} blocked handles`);
+    sendJSON(res, 200, { status: 'ok', purged, blocked_handles: blocklist.size });
   };
 
   // --- X Following Sync: POST /api/x-following/sync?background=true ---
@@ -97,7 +85,7 @@ function register(routes) {
     const background = parsed.query.background !== 'false';
     if (background) {
       const jobId = await runJob(JOB_TYPES.X_FOLLOWING_SYNC, {});
-      return sendJSON(res, 200, { status: 'ok', job_id: jobId, message: 'X following sync queued' });
+      return sendJobReceipt(res, jobId, { status: 'ok', message: 'X following sync queued' });
     }
     try {
       const { syncXFollowing } = require('../services/x-following');

@@ -205,6 +205,7 @@ describe('source health classification and reconciliation', () => {
 
   describe('fetchAllSources terminal reconciliation', () => {
     let db;
+    let collectionControl;
 
     beforeEach(() => {
       db = new Database(':memory:');
@@ -222,6 +223,9 @@ describe('source health classification and reconciliation', () => {
           consecutive_empty INTEGER DEFAULT 0
         )
       `);
+      db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations/055_collection_state.sql'), 'utf8'));
+      collectionControl = compileServerModule('services/collection-control.js', id =>
+        id === '../db/connection' ? { getDB: () => db } : undefined);
       const nowSql = new Date().toISOString().slice(0, 19).replace('T', ' ');
       db.prepare(`
         INSERT INTO sources
@@ -252,6 +256,7 @@ describe('source health classification and reconciliation', () => {
       });
       const { fetchAllSources } = compileServerModule('connectors/index.js', (id) => {
         if (id === '../db/connection') return { getDB: () => db };
+        if (id === '../services/collection-control') return collectionControl;
         if (id === './base') return require('../../connectors/base');
         if (id.startsWith('./')) return connectorModule;
         return undefined;
@@ -287,6 +292,7 @@ describe('source health classification and reconciliation', () => {
       let forwardedOptions;
       const { fetchAllSources } = compileServerModule('connectors/index.js', (id) => {
         if (id === '../db/connection') return { getDB: () => db };
+        if (id === '../services/collection-control') return collectionControl;
         if (id === './base') return require('../../connectors/base');
         if (id === '../services/source-health') {
           return {
@@ -314,24 +320,11 @@ describe('source health classification and reconciliation', () => {
 
   describe('Startup Archive failure propagation', () => {
     it('rejects instead of turning an upstream failure into an empty array', async () => {
-      const { StartupArchiveConnector } = compileServerModule('connectors/startup-archive.js', (id) => {
-        if (id === './base') return require('../../connectors/base');
-        if (id === '../services/utils') {
-          return {
-            ...require('../utils'),
-            fetchURL: async () => { throw new Error('archive upstream failed'); },
-          };
-        }
-        if (id === '../services/date-contract') return require('../date-contract');
-        return undefined;
-      });
-      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      try {
-        await expect(new StartupArchiveConnector().fetch('2026-10-23'))
-          .rejects.toThrow('archive upstream failed');
-      } finally {
-        errorSpy.mockRestore();
-      }
+      const { StartupArchiveConnector } = require('../../connectors/startup-archive');
+      const connector = new StartupArchiveConnector();
+      connector.getFeedUrl = () => 'https://example.invalid/archives.xml';
+      connector.fetchFeedAndParse = async () => { throw new Error('archive upstream failed'); };
+      await expect(connector.fetch('2026-10-23')).rejects.toThrow('archive upstream failed');
     });
   });
 });

@@ -5,7 +5,7 @@
  * Split out of pages.js; render functions are unchanged.
  */
 
-import { $, escapeHtml } from '../utils.js';
+import { $, escapeHtml, loginDestination } from '../utils.js';
 import { getLanguage, t } from '../i18n.js';
 import { API } from '../api.js';
 import { readerError, xt } from '../i18n/reader-extra.js';
@@ -110,7 +110,7 @@ export async function renderLogin(_params) {
       submitButton.textContent = xt('reader.signing_in');
       await API.login(email, password);
       const next = new URLSearchParams(location.search).get('next');
-      window.location.href = next === 'arxiv' ? '/publishing/arxiv' : next === 'publishing' ? '/publishing' : '/';
+      window.location.href = loginDestination(next);
     } catch (err) {
       errEl.textContent = readerError(err.message);
     } finally {
@@ -253,8 +253,12 @@ export async function renderRegister(_params) {
         body: JSON.stringify({ email }),
       });
       const data = await response.json().catch(() => ({}));
-      cooldown(Number(data.retry_after || response.headers.get('Retry-After')) || (response.ok ? 60 : 0));
-      if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+      const retryAfter = Number(data.retry_after || response.headers.get('Retry-After'));
+      if (!response.ok || data.error) {
+        cooldown(retryAfter);
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+      cooldown(retryAfter || 60);
       showVerification(email);
       deliveryStatus.textContent = zh ? '若该邮箱有待验证的注册，验证码已重新发送。请检查收件箱。' : 'If registration is pending for this email, a verification code has been resent. Check your inbox.';
     } catch (err) {

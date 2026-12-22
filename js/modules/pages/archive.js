@@ -172,11 +172,12 @@ export async function renderCompareEntities(_params) {
           path += (i === 0 ? 'M' : 'L') + ` ${x(i).toFixed(1)} ${y(e.series[i].norm).toFixed(1)} `;
         }
         lines += `<path d="${path}" fill="none" stroke="${color}" stroke-width="2"/>`;
-        const growth = e.stats?.growth_rate != null ? Math.round(e.stats.growth_rate * 100) : null;
+        const growthRate = e.stats?.growth_rate ?? null;
+        const growth = growthRate === null ? null : Math.round(growthRate * 100);
         legend += `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:16px;font-size:12px">` +
           `<span style="width:12px;height:2px;background:${color};display:inline-block"></span>` +
           `<a href="/trajectory/${escapeAttr(e.slug)}" style="color:${color};text-decoration:none">${escapeHtml(e.name)}</a>` +
-          (growth != null ? ` <small style="color:var(--fg-mute)">${growth >= 0 ? '+' : ''}${formatNumber(growth)}%</small>` : '') +
+          (growth !== null ? ` <small style="color:var(--fg-mute)">${growth >= 0 ? '+' : ''}${formatNumber(growth)}%</small>` : '') +
           `</span>`;
       });
       // Axis labels

@@ -28,9 +28,9 @@ export async function renderSearch(params) {
   const btn = container.querySelector('#globalSearchBtn');
   const resultsEl = container.querySelector('#searchResults');
 
-  const doSearch = async () => {
+  const doSearch = async (submitted = false) => {
     const q = input.value.trim();
-    if (q.length < 2) { resultsEl.innerHTML = `<p class="subtle">${t('search.min_chars')}</p>`; return; }
+    if (Array.from(q).length < 2) { resultsEl.innerHTML = `<p class="subtle">${t('search.min_chars')}</p>`; return; }
     resultsEl.innerHTML = `<p class="subtle">${t('common.loading')}</p>`;
     try {
       // Search items + topics + entities in parallel.
@@ -55,6 +55,14 @@ export async function renderSearch(params) {
       if (items.length === 0 && matchingTopics.length === 0 && matchingEntities.length === 0) {
         resultsEl.innerHTML = `<p class="subtle">${escapeHtml(t('search.no_results', { q }))}</p>`;
         return;
+      }
+
+      if (submitted && q.length <= 160) {
+        fetch(`${API_BASE}/for-you/feedback`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'search', query: q }),
+        }).catch(() => {});
       }
 
       let html = '';
@@ -90,8 +98,8 @@ export async function renderSearch(params) {
     } catch (err) { resultsEl.innerHTML = `<p class="subtle">${escapeHtml(readerError(err.message))}</p>`; }
   };
 
-  btn.addEventListener('click', doSearch);
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+  btn.addEventListener('click', () => doSearch(true));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) doSearch(true); });
   if (query) doSearch();
 }
 

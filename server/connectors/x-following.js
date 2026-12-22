@@ -48,7 +48,7 @@
 
 const { BaseConnector } = require('./base');
 const { fetchURL } = require('../services/utils');
-const { readXFollowingConfig } = require('../services/x-following-config');
+const { readXFollowingConfig, readBlocklist, isBlocked } = require('../services/x-following-config');
 const reach = require('../services/agent-reach');
 const userData = require('../db/user-data');
 const { setTimeout: sleep } = require('node:timers/promises');
@@ -216,9 +216,38 @@ function withHardDeadline(promise, signal, timeoutMs, label) {
   });
 }
 
+function checkCollectionActive(signal, isCancelled) {
+  signal?.throwIfAborted();
+  if (isCancelled?.()) throw Object.assign(new Error('Collection cancelled'), { name: 'CancelledError' });
+}
+
+function saveFeedBatch(connector, items, stats) {
+  let outcome;
+  try {
+    outcome = connector.saveItems(items, { returnDetails: true });
+    if (!outcome || outcome.error || outcome.failed) {
+      throw new Error(outcome?.error || 'items could not be saved');
+    }
+  } catch (error) {
+    throw Object.assign(new Error('batch persistence failed: ' + error.message, { cause: error }), { code: 'PERSIST_FAILED' });
+  }
+  stats.persisted = true;
+  stats.fetched += items.length;
+  stats.inserted += outcome.items.length;
+  stats.existing += outcome.existing || 0;
+  stats.duplicates += outcome.duplicates || 0;
+  stats.skipped += outcome.skipped || 0;
+  return outcome.items;
+}
+
 class XFollowingConnector extends BaseConnector {
   constructor() {
     super('x-following');
+  }
+
+  filterItemsForSave(items) {
+    const blocklist = readBlocklist();
+    return blocklist.size ? items.filter(item => !isBlocked(item.author, blocklist)) : items;
   }
 
   /** Round 2 ① mode switch (static so the pipeline can consult it cheaply). */
@@ -260,11 +289,14 @@ class XFollowingConnector extends BaseConnector {
    * if twitter-cli is structurally unavailable (not installed / auth missing)
    * — null signals the caller to fall back to Jina for the whole run.
    */
-  async _fetchUserTimelineTwitter(username, count, signal) {
+  async _fetchUserTimelineTwitter(username, count, signal, sampling = false) {
     signal?.throwIfAborted();
     const result = await reach.twitterUserPosts(username, count, { signal });
     signal?.throwIfAborted();
     if (!result.ok) {
+      if (sampling && !['ENOENT', 'SPAWN_ERROR', 'USER_UNAVAILABLE'].includes(result.code)) {
+        throw Object.assign(new Error(`@${username}: ${result.code}: ${result.message}`), { code: result.code });
+      }
       // Structural failures mean twitter-cli can't serve this run at all:
       // fall back to Jina rather than retrying twitter-cli per-user.
       if (result.code === 'ENOENT' || result.code === 'AUTH_REQUIRED' || result.code === 'SPAWN_ERROR') {
@@ -429,8 +461,9 @@ class XFollowingConnector extends BaseConnector {
    * Strict incremental feed mode: a feed fault is terminal for this run. It
    * never invokes user-posts or the legacy serial scanner.
    */
-  async fetchViaFeed(users, { signal } = {}) {
+  async fetchViaFeed(users, { signal, limit, stats = {}, isCancelled, feedItems = [] } = {}) {
     signal?.throwIfAborted();
+    Object.assign(stats, { mode: 'feed', fetched: 0, inserted: 0, existing: 0, duplicates: 0, skipped: 0 });
     const cooldownMs = envInt('X_FOLLOWING_FAILURE_COOLDOWN_MS', 30 * 60 * 1000, 0, 24 * 3600 * 1000);
     if (!this._feedAttemptAllowed(cooldownMs)) {
       const err = new Error('X Following feed retry suppressed by failure cooldown');
@@ -451,7 +484,6 @@ class XFollowingConnector extends BaseConnector {
     const totalError = new Error('X Following feed run exceeded ' + totalMs + 'ms budget');
     totalError.name = 'TimeoutError';
     const totalTimer = setTimeout(() => runController.abort(totalError), totalMs);
-    const state = { items: [] };
 
     try {
       await this._fetchViaFeedInner(users, {
@@ -459,11 +491,11 @@ class XFollowingConnector extends BaseConnector {
         controller: runController,
         callerSignal: signal,
         deadline,
-        state,
+        feedItems, stats, isCancelled, limit,
       });
-      return state.items;
+      return feedItems;
     } catch (err) {
-      if (signal?.aborted) throw err;
+      if (signal?.aborted || err.name === 'CancelledError' || isCancelled?.()) throw err;
       console.warn(`  ⚠ X Following: feed mode failed (${err.message})`);
       this._recordFeedFailure(err.message);
       // Completed page batches and their cursor checkpoints stay durable, but
@@ -476,7 +508,7 @@ class XFollowingConnector extends BaseConnector {
     }
   }
 
-  async _fetchViaFeedInner(users, { signal, controller, callerSignal, deadline, state }) {
+  async _fetchViaFeedInner(users, { signal, controller, callerSignal, deadline, feedItems, stats, isCancelled, limit }) {
     // Case-insensitive following set: config handles → canonical spelling.
     const following = new Map();
     for (const u of users) {
@@ -501,21 +533,17 @@ class XFollowingConnector extends BaseConnector {
     let pagesFetched = 0;
     let nextToken = null;
     let cursorRun = 0;
+    const sampleIds = limit === undefined ? null : new Set();
 
     const maxId = (a, b) => (a === null || tweetIdLE(a, b) ? b : a);
     const writeCheckpoint = (cursor, extra) => {
-      if (!cursor) return true;
-      if (checkpointId && !tweetIdLE(checkpointId, cursor)) return true;
-      if (checkpointId === cursor) return true;
+      if (!cursor || (checkpointId && tweetIdLE(cursor, checkpointId))) return;
       const ok = writeXCursor(cursor, { mode: 'feed', checkpoint: true, ...extra });
-      if (!ok) {
-        this._recordFeedFailure('cursor checkpoint write failed');
-        return false;
-      }
+      if (!ok) throw Object.assign(new Error('cursor checkpoint write failed'), { code: 'PERSIST_FAILED' });
       checkpointId = cursor;
-      return true;
     };
     const persistPage = (pageNumber, pageItems, pageItemIds, pageMaxId) => {
+      checkCollectionActive(signal, isCancelled);
       const metadata = { pages: pageNumber, batch_size: dbBatchSize, page_complete: true };
       if (pageItems.length === 0) {
         return writeCheckpoint(pageMaxId, { ...metadata, items: 0 });
@@ -525,37 +553,25 @@ class XFollowingConnector extends BaseConnector {
       for (let offset = 0; offset < pageItems.length; offset += dbBatchSize) {
         const items = pageItems.slice(offset, offset + dbBatchSize);
         const batchIds = pageItemIds.slice(offset, offset + dbBatchSize);
-        let outcome;
-        try {
-          outcome = this.saveItems(items, { returnDetails: true });
-        } catch (err) {
-          throw new Error('batch persistence failed: ' + err.message, { cause: err });
-        }
-        if (!outcome || outcome.error || outcome.failed > 0) {
-          throw new Error('batch persistence failed: ' + (outcome?.error || outcome?.failed + ' item(s)'));
-        }
-        state.items.push(...(outcome.items || []));
-        persistedCount += (outcome.items || []).length;
+        checkCollectionActive(signal, isCancelled);
+        const saved = saveFeedBatch(this, items, stats);
+        feedItems.push(...saved);
+        persistedCount += saved.length;
         const batchMaxId = batchIds.reduce((acc, id) => maxId(acc, id), null);
-        const batchOk = writeCheckpoint(batchMaxId, {
+        writeCheckpoint(batchMaxId, {
           ...metadata,
           items: persistedCount,
           page_complete: false,
         });
-        if (!batchOk) throw new Error('cursor checkpoint write failed');
       }
 
-      if (!writeCheckpoint(pageMaxId, { ...metadata, items: persistedCount })) {
-        throw new Error('cursor checkpoint write failed');
-      }
-      return true;
+      writeCheckpoint(pageMaxId, { ...metadata, items: persistedCount });
     };
 
     console.log(`  🐦 X Following: feed mode (page=${pageSize}, cap=${maxPages}, cursor=${sinceId || 'none'}, confirm_run=${confirmRun}, rt=${includeRt ? 'keep' : 'filter'})...`);
 
     while (pagesFetched < maxPages) {
-      callerSignal?.throwIfAborted();
-      signal.throwIfAborted();
+      checkCollectionActive(signal, isCancelled);
       const remainingMs = deadline - Date.now();
       const pageBudgetMs = Math.min(pageTimeoutMs, Math.max(1, remainingMs));
       if (pageBudgetMs < 1000) {
@@ -606,9 +622,12 @@ class XFollowingConnector extends BaseConnector {
         err.code = 'EMPTY_FEED';
         throw err;
       }
+      checkCollectionActive(signal, isCancelled);
+      stats.requestSucceeded = true;
+      stats.parsed = true;
       const pageItems = [];
       const pageItemIds = [];
-      const seenIds = new Set();
+      const seenIds = sampleIds || new Set();
       let pageMaxId = checkpointId;
 
       for (const tw of tweets) {
@@ -633,7 +652,10 @@ class XFollowingConnector extends BaseConnector {
         pageItemIds.push(id);
       }
 
-      if (!persistPage(pagesFetched, pageItems, pageItemIds, pageMaxId)) return;
+      if (limit !== undefined) {
+        feedItems.push(...pageItems.slice(0, limit - feedItems.length));
+        if (feedItems.length >= limit) break;
+      } else persistPage(pagesFetched, pageItems, pageItemIds, pageMaxId);
       if (reachedCursor) break;
 
       const token = result.raw?.cursor ?? result.cursor;
@@ -651,7 +673,7 @@ class XFollowingConnector extends BaseConnector {
     }
 
     const hitPageCap = !reachedCursor && !hitBottom && pagesFetched >= maxPages;
-    console.log(`  🐦 X Following: ${state.items.length} persisted post(s) from following feed (${pagesFetched} page(s)${reachedCursor ? ', cursor confirmed' : hitBottom ? ', hit bottom' : hitPageCap ? ', hit page cap' : ''})`);
+    console.log(`  🐦 X Following: ${feedItems.length} ${limit === undefined ? 'persisted' : 'sampled'} post(s) from following feed (${pagesFetched} page(s)${reachedCursor ? ', cursor confirmed' : hitBottom ? ', hit bottom' : hitPageCap ? ', hit page cap' : ''})`);
   }
 
   // ─── Fallback backend: Jina Reader ─────────────────────────────────────
@@ -835,7 +857,7 @@ class XFollowingConnector extends BaseConnector {
     return new Date(Date.UTC(yyyy, mm, dd, 12, 0, 0)).toISOString();
   }
 
-  async fetchUserTimelineJina(username, attempt = 1, signal) {
+  async fetchUserTimelineJina(username, attempt = 1, signal, sampling = false) {
     signal?.throwIfAborted();
     const ttl = parseInt(process.env.X_FOLLOWING_CACHE_TTL_MS || '1800000', 10);
     const cached = CACHE.get(username);
@@ -858,9 +880,10 @@ class XFollowingConnector extends BaseConnector {
         const waitMs = Math.min(retryAfterMs, maxWaitMs);
         console.warn(`  ⚠ Jina rate-limited @${username}, retry ${attempt}/${maxRetries} in ${Math.ceil(waitMs / 1000)}s`);
         await sleep(waitMs, undefined, { signal });
-        return this.fetchUserTimelineJina(username, attempt + 1, signal);
+        return this.fetchUserTimelineJina(username, attempt + 1, signal, sampling);
       }
       console.warn(`  ⚠ Jina fetch failed for @${username}: ${err.message}`);
+      if (sampling) throw err;
       // Network-level failures bubble up (tagged) so the fetch loop's circuit
       // breaker can abort the whole source when Jina is unreachable, instead
       // of waiting out every user's timeout.
@@ -872,6 +895,7 @@ class XFollowingConnector extends BaseConnector {
       return [];
     }
     if (!md || md.length < 100) {
+      if (sampling) throw new Error(`Empty Jina response for @${username}`);
       console.warn(`  ⚠ Empty response from Jina for @${username}`);
       return [];
     }
@@ -880,8 +904,9 @@ class XFollowingConnector extends BaseConnector {
     return posts;
   }
 
-  async fetch(_date, { signal, stats = {} } = {}) {
+  async fetch(_date, { signal, stats = {}, limit, isCancelled, committedItems = [] } = {}) {
     signal?.throwIfAborted();
+    if (limit !== undefined) stats.partial = true;
     const users = this.loadUserList();
     if (users.length === 0) {
       console.log('  ⚠ X Following: no users configured (set X_FOLLOWING_USERS env or ~/.eagleye/x-following.txt)');
@@ -892,19 +917,19 @@ class XFollowingConnector extends BaseConnector {
     // scanner is available only through the explicit legacy switch.
     if (resolveXMode() === 'per-user') {
       console.warn('  ⚠ X Following: explicit legacy per-user mode — serially scanning configured accounts; prefer the feed default');
-      return this.fetchViaPerUser(users, { signal });
+      return this.fetchViaPerUser(users, { signal, limit });
     }
     if (resolveXMode() === 'hybrid') {
-      return this.fetchHybrid(users, { signal });
+      return this.fetchHybrid(users, { signal, limit, stats, isCancelled, committedItems });
     }
     if (resolveXMode() === 'roster') {
-      return this.fetchViaRoster(users, { signal, stats });
+      return this.fetchViaRoster(users, { signal, stats, limit, isCancelled, committedItems });
     }
-    return this.fetchViaFeed(users, { signal });
+    return this.fetchViaFeed(users, { signal, limit, stats, isCancelled, feedItems: limit === undefined ? committedItems : [] });
   }
 
   /** One paced roster batch. Commit each user's rows before advancing its checkpoint. */
-  async fetchViaRoster(users, { signal, stats }) {
+  async fetchViaRoster(users, { signal, stats, limit, isCancelled, committedItems = [] }) {
     const { getDB } = require('../db/connection');
     if (!getDB()) throw new Error('Database unavailable for roster checkpoint');
     const hash = createHash('sha256').update(users.map(u => u.toLowerCase()).join('\n')).digest('hex');
@@ -912,50 +937,73 @@ class XFollowingConnector extends BaseConnector {
     const state = previous.roster_hash === hash ? previous : {
       roster_hash: hash, next_index: 0, completed_cycles: 0, unavailable: {},
     };
+    const sampling = limit !== undefined;
+    Object.assign(stats, { requestSucceeded: false, parsed: false });
     const batchSize = Math.min(users.length, envInt('X_FOLLOWING_ROSTER_BATCH_SIZE', 40, 1, 50));
     const perUser = envInt('X_FOLLOWING_TWEETS_PER_USER', 5, 1, 40);
     const spacingMs = envInt('X_FOLLOWING_ROSTER_DELAY_MS', 3000, 1000, 60000);
     const timeoutMs = envInt('X_FOLLOWING_ROSTER_USER_TIMEOUT_MS', 45000, 5000, 60000);
     const deadline = Date.now() + Math.max(timeoutMs + 1000,
       envInt('X_FOLLOWING_ROSTER_TOTAL_TIMEOUT_MS', 600000, 10000, 900000));
-    const items = [];
-    Object.assign(stats, { mode: 'roster', persisted: true, roster_size: users.length,
+    const items = sampling ? [] : committedItems;
+    Object.assign(stats, { mode: 'roster', persisted: !sampling, roster_size: users.length,
       attempted: 0, succeeded: 0, failed: 0, fetched: 0, inserted: 0, duplicates: 0,
       skipped: 0, retries: 0, unavailable: [], unavailable_deferred: 0,
       start_index: state.next_index, next_index: state.next_index,
       next_user: users[state.next_index], completed_cycles: state.completed_cycles });
     state.unavailable ||= {};
     const checkpoint = () => {
+      if (sampling) return;
+      checkCollectionActive(signal, isCancelled);
       Object.assign(stats, { next_index: state.next_index, next_user: users[state.next_index],
         completed_cycles: state.completed_cycles, unavailable_total: Object.keys(state.unavailable).length });
       Object.assign(state, { roster_size: users.length, next_user: stats.next_user,
         updated_at: new Date().toISOString(), last_batch: { ...stats } });
       userData.setValue(X_ROSTER_KEY, state);
     };
+    // Retry transient gaps once on the next scheduled batch. Old checkpoints
+    // kept these in last_batch only. Charge rechecks to the same account cap
+    // and never advance the regular cursor for them.
+    const transientCodes = new Set(['NETWORK_ERROR', 'TIMEOUT']);
+    const previousGaps = state.retry_users ?? (state.last_batch?.partialErrors || [])
+      .filter(e => transientCodes.has(e.code)).map(e => e.username);
+    const upcoming = new Set(Array.from({ length: batchSize }, (_, n) => users[(state.next_index + n) % users.length]));
+    const maxGaps = Math.min(2, Math.floor(batchSize / 2));
+    state.retry_users = sampling ? [] : [...new Set(previousGaps)]
+      .filter(name => users.includes(name) && !upcoming.has(name)).slice(0, maxGaps);
+    const rechecks = state.retry_users.length;
+    stats.rechecked = stats.recovered = 0;
+    let rechecking = false;
     const advance = () => {
-      state.next_index = (state.next_index + 1) % users.length;
-      if (state.next_index === 0) {
-        state.completed_cycles++;
-        state.last_cycle_at = new Date().toISOString();
+      if (rechecking) {
+        state.retry_users.shift();
+      } else {
+        state.next_index = (state.next_index + 1) % users.length;
+        if (state.next_index === 0) {
+          state.completed_cycles++;
+          state.last_cycle_at = new Date().toISOString();
+        }
       }
       state.next_attempt_at = null;
       state.last_error = null;
       state.last_error_code = null;
       checkpoint();
     };
-    if (Date.parse(state.next_attempt_at || '') > Date.now()) {
-      stats.error = `X roster paused until ${state.next_attempt_at}: ${state.last_error || 'upstream cooldown'}`;
-      stats.error_code = state.last_error_code || 'FEED_COOLDOWN';
+    if (Date.parse(previous.next_attempt_at || '') > Date.now()) {
+      stats.error = `X roster paused until ${previous.next_attempt_at}: ${previous.last_error || 'upstream cooldown'}`;
+      stats.error_code = previous.last_error_code || 'FEED_COOLDOWN';
+      if (sampling) throw Object.assign(new Error(stats.error), { code: stats.error_code });
       return items;
     }
-    const isTransient = response => !response.ok && ['NETWORK_ERROR', 'TIMEOUT'].includes(response.code);
+    const isTransient = response => !response.ok && transientCodes.has(response.code);
     let consecutiveFailures = 0;
     for (let i = 0; i < batchSize; i++) {
       signal?.throwIfAborted();
       if (i) await sleep(spacingMs, undefined, { signal });
       // Stop cleanly between accounts; do not start work beyond this batch's budget.
       if (Date.now() + timeoutMs > deadline) break;
-      const username = users[state.next_index];
+      rechecking = i < rechecks;
+      const username = rechecking ? state.retry_users[0] : users[state.next_index];
       const unavailable = state.unavailable[username];
       const retryAt = Date.parse(unavailable?.next_retry_at || '') || Date.parse(unavailable?.at || '') + 86400000;
       if (unavailable && retryAt > Date.now()) {
@@ -966,20 +1014,31 @@ class XFollowingConnector extends BaseConnector {
       }
       stats.attempted++;
       const userDeadline = Math.min(deadline, Date.now() + timeoutMs);
-      let result = await reach.twitterUserPosts(username, perUser, { signal, timeoutMs });
-      // Recreate the CLI connection once after a transient failure, within the
-      // original user/batch deadline. Authentication and rate limits cool down.
-      if (isTransient(result) && userDeadline - Date.now() > 15000) {
-        stats.retries++;
-        await sleep(3000, undefined, { signal });
-        result = await reach.twitterUserPosts(username, perUser, { signal, timeoutMs: userDeadline - Date.now() });
+      const count = sampling ? Math.min(perUser, limit - items.length) : perUser;
+      if (rechecking) stats.rechecked++;
+      // Leave enough time for a fresh CLI connection, including the pause.
+      // Small explicit timeouts retain a single full-length first attempt.
+      const retryDelay = 3000;
+      const firstMs = timeoutMs >= 30000 ? Math.floor((timeoutMs - retryDelay) / 2) : timeoutMs;
+      let result = await reach.twitterUserPosts(username, count, { signal, timeoutMs: firstMs });
+      if (isTransient(result) && userDeadline - Date.now() > retryDelay + 10000) {
+        await sleep(retryDelay, undefined, { signal });
+        checkCollectionActive(signal, isCancelled);
+        const remaining = userDeadline - Date.now();
+        if (remaining > 0) {
+          stats.retries++;
+          result = await reach.twitterUserPosts(username, count, { signal, timeoutMs: remaining });
+        }
       }
-      signal?.throwIfAborted();
+      checkCollectionActive(signal, isCancelled);
       if (!result.ok && result.code !== 'USER_UNAVAILABLE') {
         stats.failed++;
         const error = `@${username}: ${result.code}: ${String(result.message).slice(0, 300)}`;
         (stats.partialErrors ||= []).push({ username, code: result.code });
         const transient = isTransient(result);
+        if (transient && !sampling && !rechecking && state.retry_users.length < maxGaps) {
+          state.retry_users.push(username);
+        }
         // An isolated transport failure should not prevent sampling the rest.
         // Two in a row indicate a wider outage. Preserve the cursor on auth
         // and rate limits so cooling down does not silently skip a user.
@@ -993,7 +1052,13 @@ class XFollowingConnector extends BaseConnector {
         state.last_error = error;
         state.last_error_code = result.code;
         state.next_attempt_at = new Date(Date.now() + 30 * 60000).toISOString();
-        checkpoint();
+        if (sampling) {
+          // Record upstream backoff while preserving the scheduled roster position.
+          const latest = userData.getValue(X_ROSTER_KEY) || {};
+          userData.setValue(X_ROSTER_KEY, { ...latest, next_attempt_at: state.next_attempt_at,
+            last_error: error, last_error_code: result.code });
+          if (!items.length) throw Object.assign(new Error(error), { code: result.code });
+        } else checkpoint();
         console.warn(`  ⚠ X roster paused: ${error}`);
         return items;
       }
@@ -1013,11 +1078,18 @@ class XFollowingConnector extends BaseConnector {
         const posts = (result.data || []).filter(tw => process.env.X_FOLLOWING_INCLUDE_RT === '1' || !isRetweetTweet(tw))
           .map(tw => this._normalizeFeedTweet(tw)).filter(p => p.id && p.text);
         const batch = posts.map(p => this._twitterPostToItem(username, p, { backend: 'twitter-cli-roster' }));
-        const outcome = this.saveItems(batch, { returnDetails: true });
-        if (outcome.error || outcome.failed) throw new Error('Roster persistence failed: ' + (outcome.error || outcome.failed));
-        items.push(...batch);
         stats.succeeded++;
         stats.fetched += batch.length;
+        if (sampling) {
+          items.push(...batch.slice(0, limit - items.length));
+          if (items.length >= limit) break;
+          advance();
+          continue;
+        }
+        const outcome = this.saveItems(batch, { returnDetails: true });
+        if (outcome.error || outcome.failed) throw new Error('Roster persistence failed: ' + (outcome.error || outcome.failed));
+        items.push(...outcome.items);
+        if (rechecking) stats.recovered++;
         stats.inserted += outcome.inserted;
         stats.duplicates += outcome.duplicates + outcome.existing;
         stats.skipped += outcome.skipped;
@@ -1027,7 +1099,7 @@ class XFollowingConnector extends BaseConnector {
       advance();
     }
     // Preserve a batch summary even when the time budget stopped it early.
-    stats.partial = stats.failed > 0;
+    stats.partial = sampling || stats.failed > 0;
     checkpoint();
     return items;
   }
@@ -1041,26 +1113,47 @@ class XFollowingConnector extends BaseConnector {
    * fallback does not move the feed cursor; a later healthy feed run resumes
    * from the last checkpoint and dedup absorbs the overlap.
    */
-  async fetchHybrid(users, { signal } = {}) {
+  async fetchHybrid(users, { signal, limit, stats = {}, isCancelled, committedItems = [] } = {}) {
+    const feedItems = limit === undefined ? committedItems : [];
     signal?.throwIfAborted();
     try {
-      return await this.fetchViaFeed(users, { signal });
+      return await this.fetchViaFeed(users, { signal, limit, stats, isCancelled, feedItems });
     } catch (err) {
-      if (signal?.aborted) throw err;
-      if (err && err.code === 'FEED_COOLDOWN') throw err;
+      checkCollectionActive(signal, isCancelled);
+      if (err.name === 'CancelledError') throw err;
+      if (['FEED_COOLDOWN', 'PERSIST_FAILED'].includes(err.code)) throw err;
+      if (limit !== undefined && ['AUTH_REQUIRED', 'RATE_LIMITED'].includes(err.code)) throw err;
       const fallbackMs = envInt('X_FOLLOWING_FULL_FALLBACK_COOLDOWN_MS', 24 * 3600 * 1000, 0, 7 * 24 * 3600 * 1000);
       if (!this._fallbackScanAllowed(fallbackMs)) throw err;
       console.warn(`  ⚠ X Following: hybrid mode — feed failed (${err.message}); degrading to one bounded per-user scan`);
       this._recordFallbackScan();
-      return this.fetchViaPerUser(users, { signal });
+      stats.mode = 'hybrid';
+      stats.partial = true;
+      (stats.partialErrors ||= []).push({ mode: 'feed', code: err.code || 'FEED_FAILED' });
+      const fallback = await this.fetchViaPerUser(users, { signal, limit });
+      checkCollectionActive(signal, isCancelled);
+      if (limit !== undefined) {
+        const seen = new Set(feedItems.map(item => item.external_id));
+        for (const item of fallback) {
+          if (!seen.has(item.external_id)) feedItems.push(item);
+          seen.add(item.external_id);
+          if (feedItems.length >= limit) break;
+        }
+        if (!feedItems.length) throw err;
+        return feedItems;
+      }
+      if (!stats.persisted) return fallback;
+      if (fallback.length) feedItems.push(...saveFeedBatch(this, fallback, stats));
+      return feedItems;
     }
   }
 
-  async fetchViaPerUser(users, { signal } = {}) {
+  async fetchViaPerUser(users, { signal, limit } = {}) {
     signal?.throwIfAborted();
 
-    const perUser = envInt('X_FOLLOWING_TWEETS_PER_USER', 5, 1, 40);
-    const concurrency = envInt('X_FOLLOWING_CONCURRENCY', 4, 1, 8);
+    const sampling = limit !== undefined;
+    const perUser = Math.min(limit ?? Infinity, envInt('X_FOLLOWING_TWEETS_PER_USER', 5, 1, 40));
+    const concurrency = Math.min(limit ?? Infinity, envInt('X_FOLLOWING_CONCURRENCY', 4, 1, 8));
     const delayMs = envInt('X_FOLLOWING_BATCH_DELAY_MS', 0, 0, 60000);
 
     // Decide backend: probe twitter-cli with the first user. If structurally
@@ -1076,7 +1169,7 @@ class XFollowingConnector extends BaseConnector {
       useTwitter = false;
       console.log('  🐦 X Following: twitter backend not ready, using Jina fallback');
     } else {
-      const probe = await this._fetchUserTimelineTwitter(users[0], perUser, signal);
+      const probe = await this._fetchUserTimelineTwitter(users[0], perUser, signal, sampling);
       if (probe === null) {
         useTwitter = false;
         console.log('  🐦 X Following: twitter-cli unavailable (not installed / no auth), using Jina fallback');
@@ -1096,7 +1189,7 @@ class XFollowingConnector extends BaseConnector {
     let backend = useTwitter ? 'twitter' : 'jina';
 
     const fetchOneTwitter = async (username) => {
-      const posts = await this._fetchUserTimelineTwitter(username, perUser, signal);
+      const posts = await this._fetchUserTimelineTwitter(username, perUser, signal, sampling);
       if (posts === null) {
         backend = 'jina';
         return [];
@@ -1120,7 +1213,7 @@ class XFollowingConnector extends BaseConnector {
     const fetchOneJina = async (username) => {
       if (circuitTripped) return [];
       try {
-        const posts = await this.fetchUserTimelineJina(username, 1, signal);
+        const posts = await this.fetchUserTimelineJina(username, 1, signal, sampling);
         consecutiveFailures = 0; // a success resets the breaker
         return posts.map(p => {
           const cleanedText = (p.text || '')
@@ -1154,7 +1247,7 @@ class XFollowingConnector extends BaseConnector {
         });
       } catch (err) {
         signal?.throwIfAborted();
-        if (err.name === 'AbortError') throw err;
+        if (sampling || err.name === 'AbortError') throw err;
         // D4: per-user network failures must not be silent — single failures
         // were previously swallowed (only the circuit-breaker threshold
         // logged anything), so log each one with the source name.
@@ -1179,6 +1272,7 @@ class XFollowingConnector extends BaseConnector {
       signal?.throwIfAborted();
       if (batchBackend !== backend) consecutiveFailures = 0;
       for (const items of results) allItems.push(...items);
+      if (limit !== undefined && allItems.length >= limit) return allItems.slice(0, limit);
       console.log(`  🐦 X Following: ${Math.min(i + chunk.length, users.length)}/${users.length} users, ${allItems.length} posts (${backend})`);
       if (i + concurrency < users.length && delayMs > 0) {
         await sleep(delayMs, undefined, { signal });

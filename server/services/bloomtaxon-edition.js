@@ -6,6 +6,8 @@ const { promisify } = require('node:util');
 const { decodePdf, validatePdf } = require('./bloomtaxon-pdf');
 const { insertDigest } = require('./bloomtaxon-feed-store');
 const { DAY, HOUR } = require('./bloomtaxon-topics');
+const { classify, LABELS } = require('./bloomtaxon-market');
+const { activeOpportunities, details } = require('./bloomtaxon-opportunities');
 
 function beijingDay(now) {
   return new Date(now + 8 * HOUR).toISOString().slice(0, 10);
@@ -24,6 +26,10 @@ function escapeHtml(value) {
 }
 
 function findingBody(finding) {
+  if (finding.opportunity) {
+    return [...details(finding), '公告日期　' + finding.official_date,
+      finding.facts, finding.impact, finding.next].join('\n');
+  }
   const date = finding.event_date ? ' · Event date ' + finding.event_date : '';
   return [
     'FACTS', finding.facts, 'Official publication ' + finding.official_date + date,
@@ -45,6 +51,8 @@ async function renderEdition(day, findings, env = process.env) {
       + '<body><header><small>PRIVATE BRIEFING · 09:00 ASIA/SHANGHAI</small>'
       + '<h1>BloomTaxon Morning Brief</h1><p>Edition ' + e(day) + ' · ' + findings.length + ' evidence-backed findings</p></header>'
       + findings.map((item, index) => '<article><h2>' + (index + 1) + '. ' + e(item.title) + '</h2>'
+        + (item.role && !item.opportunity ? '<strong>' + e(LABELS[item.role]) + '</strong> · ' : '')
+        + details(item).map(line => '<p><strong>' + e(line) + '</strong></p>').join('')
         + '<small>' + (item.official_date ? 'Official publication ' + e(item.official_date) + ' · ' : '')
         + (item.freshness && item.freshness !== 'development' ? 'Landscape evidence · Checked ' : 'First found ') + e(item.first_found)
         + (item.method === 'source_rule' ? ' · Source-based assessment' : '')
@@ -71,6 +79,7 @@ async function renderEdition(day, findings, env = process.env) {
 }
 
 async function completeEdition(db, now, mode, env, render = renderEdition) {
+  if (mode !== 'shadow' && mode !== 'publish') return;
   const { day, cutoff } = dueEdition(now);
   const existing = db.prepare('SELECT entry_count FROM bloomtaxon_research_editions WHERE day=? AND mode=?').get(day,mode);
   if (existing?.entry_count) return;
@@ -78,9 +87,11 @@ async function completeEdition(db, now, mode, env, render = renderEdition) {
   if (!cycle && (existing || !db.prepare('SELECT 1 FROM bloomtaxon_topics WHERE created_at<? LIMIT 1').get(cutoff))) return;
   const records = db.prepare('SELECT record FROM bloomtaxon_research_events WHERE mode=? AND found_at>=? AND found_at<? '
     + 'ORDER BY found_at DESC LIMIT 30').all(mode, cutoff - DAY, cutoff).map(row => JSON.parse(row.record));
-  const ranks = ['funding', 'pilot', 'competitor', 'research', 'beijing'];
+  const ranks = ['funding', 'pilot', 'competitor', 'learning', 'research', 'beijing'];
   const landscape = cycle ? JSON.parse(cycle.report).findings : [];
-  const items = [...records.sort((a, b) => ranks.indexOf(a.focus) - ranks.indexOf(b.focus)).slice(0, 3), ...landscape].slice(0, 8);
+  const opportunities = activeOpportunities(db, day, mode, cutoff).slice(0, 3);
+  const changes = records.filter(item => !item.opportunity).sort((a, b) => ranks.indexOf(a.focus) - ranks.indexOf(b.focus));
+  const items = [...opportunities, ...changes.slice(0, 3), ...landscape].slice(0, 8).map(classify);
   if (existing && !items.length) return;
   const pdf = items.length ? await render(day, items, env) : null;
   return db.transaction(() => {
@@ -92,7 +103,7 @@ async function completeEdition(db, now, mode, env, render = renderEdition) {
     if (inserted.changes && pdf && mode === 'publish') {
       const sources = [...new Map(items.flatMap(item => item.sources).map(source => [source.url, source])).values()].slice(0, 20);
       insertDigest(db, { event_key: 'digest:' + day, kind: 'digest', day, title: 'BloomTaxon Morning Brief · ' + day,
-        body: items.map(item => item.title).join('\n'), sources_json: JSON.stringify(sources) }, pdf);
+        body: items.map(item => [item.title, ...details(item)].join('\n')).join('\n'), sources_json: JSON.stringify(sources) }, pdf);
     }
     return { day, count: items.length, created: !!inserted.changes };
   }).immediate();

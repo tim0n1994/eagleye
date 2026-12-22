@@ -4,6 +4,8 @@ const { fetchPublic } = require('./publishing-media');
 const { dayFrom, normalize } = require('./bloomtaxon-research-sources');
 
 const SITES = [
+  { id:'yizhuang-rent', lane:'policy', label:'Beijing Economic-Technological Development Area', path:'/zwgkkfq/',
+    url:'https://kfqgw.beijing.gov.cn/zwgkkfq/ztzl/lqztkfq/lqzx/zsdt/202610/t20261020_4911454.html', content:'#div_zhengwen' },
   { id:'beijing-policy', lane:'pilot', label:'Beijing Municipal Education Commission', path:'/xxgk/',
     url:'https://jw.beijing.gov.cn/xxgk/2024zcwj/2024qtwj/202503/t20250307_4028227.html', content:'.TRS_UEDITOR, .TRS_Editor, #zoom, article' },
   { id:'beijing-student-research', lane:'research', label:'Beijing Municipal Education Commission', path:'/tzgg/',
@@ -16,9 +18,13 @@ const SITES = [
     url:'https://www.societyforscience.org/stem-outreach-programs/stem-research-grants/', content:'main, article' },
   { id:'mit-pilot', lane:'partner', label:'MIT RAISE', path:'/',
     url:'https://raise.mit.edu/engage-with-us/k-12/day-of-ai-pilot/', content:'main, #content, article' },
-  { id:'codeai', lane:'competitor', label:'CodeAI', path:'/',
+  { id:'codemao', lane:'competitor', label:'Codemao', path:'/',
+    url:'https://www.codemao.cn/', content:'#homepage' },
+  { id:'vipcode', lane:'competitor', label:'VIPCODE', path:'/',
+    url:'https://www.vipcode.com/', content:'.introduce' },
+  { id:'codeai', lane:'learning', label:'CodeAI', path:'/',
     url:'https://code.org/en-US/codeai', content:'main' },
-  { id:'codeai-channels', lane:'competitor', label:'CodeAI', path:'/',
+  { id:'codeai-channels', lane:'learning', label:'CodeAI', path:'/',
     url:'https://code.org/en-US/global/partners', content:'main' },
 ];
 const DIRECTORIES = [
@@ -57,14 +63,35 @@ function discoverSource(url, lane) {
   return firstParty(url, site) ? site : null;
 }
 
+// These discovery endpoints are fixed in code. Keep all document links on fetchPublic.
+async function readIndex(url, maxBytes, accept) {
+  const googleIndex = url.origin + url.pathname === DISCOVERY && !url.username && !url.password;
+  if (!googleIndex && !DIRECTORIES.some(directory => directory.url === url.href)) {
+    throw new Error('unknown_discovery_index');
+  }
+  const response = await fetch(url, {
+    headers:{Accept:accept}, redirect:'error', signal:AbortSignal.timeout(15000),
+  });
+  if (!response.ok || Number(response.headers.get('content-length')) > maxBytes) {
+    await response.body?.cancel();
+    throw new Error('unreadable_discovery_index');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > maxBytes) throw new Error('oversized_discovery_index');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function search(query) {
   const url = new URL(DISCOVERY);
   const chinese = /\p{Script=Han}/u.test(query);
   url.search = new URLSearchParams({ q:query, hl:chinese?'zh-CN':'en-US', gl:chinese?'CN':'US',
     ceid:chinese?'CN:zh-Hans':'US:en' });
-  const result = await fetchPublic(url, { maxBytes:200_000, timeoutMs:8000, accept:'application/rss+xml',
-    allowUrl:value => value.origin === url.origin && value.pathname === url.pathname });
-  const body = result.buffer.toString('utf8');
+  const body = await readIndex(url, 200_000, 'application/rss+xml');
   if (!/^\s*(?:<\?xml[^>]*>\s*)?<rss\b/i.test(body) || /<!DOCTYPE|<!ENTITY/i.test(body)) throw new Error('invalid_discovery_feed');
   const channel = XML.parse(body).rss?.channel;
   if (!channel) throw new Error('invalid_discovery_feed');
@@ -85,6 +112,7 @@ function blockText($, root, selector) {
 async function readPrimary(url, site) {
   if (!firstParty(cleanUrl(url), site)) throw new Error('unknown_primary');
   const page = await fetchPublic(url, { maxBytes:1_500_000, timeoutMs:8000, accept:'text/html',
+    pinnedProxy:!new URL(url).hostname.endsWith('.cn'),
     allowUrl:next => firstParty(next, site) });
   if (!/html/i.test(page.contentType || '')) throw new Error('unreadable_primary');
   const $ = cheerio.load(page.buffer.toString('utf8'));
@@ -101,7 +129,8 @@ async function readPrimary(url, site) {
   $('script,style,nav,footer,header,form,iframe,svg,noscript').remove();
   const root = $(site.content).first();
   const area = root.length ? root : $('body');
-  const raw = blockText($, area, 'h2,h3,p,li,tr') || area.text();
+  const paragraphs = blockText($, area, 'h2,h3,p,li,tr');
+  const raw = paragraphs.length >= 220 ? paragraphs : area.text();
   const body = normalize(raw.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email omitted]')
     .replace(/\b0\d{2,3}-\d{7,8}\b/g, '[phone omitted]'), 5400);
   if (body.length < 220 || !headline || /access denied|forbidden|not found|just a moment/i.test(headline)) {
@@ -120,14 +149,22 @@ function discoveryScore(result, query) {
   const lower = result.title.toLowerCase();
   const terms = query.toLowerCase().match(/[a-z]{4,}|[\p{Script=Han}]{2,4}/gu) || [];
   return terms.filter(word => lower.includes(word)).length
-    + Number(/教育|人工智能|青少年|研究|科创|learn|student|research|curriculum|school|funding|education/i.test(result.title));
+    + Number(/教育|人工智能|青少年|研究|科创|注册|年报|申报|场地|租金|入驻|孵化|校中校|办学|招募|learn|student|research|curriculum|school|funding|education/i.test(result.title));
 }
 
 async function directoryLinks(directory, reported, plan) {
   const base = cleanUrl(directory.url);
-  const page = await fetchPublic(base, { maxBytes:1_200_000, timeoutMs:8000, accept:'text/html,application/rss+xml,application/xml',
-    allowUrl:next => next.hostname===base.hostname });
-  const body = page.buffer.toString('utf8');
+  const accept = 'text/html,application/rss+xml,application/xml';
+  let body;
+  let linkBase = base;
+  if (base.hostname.endsWith('.cn')) {
+    const page = await fetchPublic(base, { maxBytes:1_200_000, timeoutMs:8000, accept,
+      allowUrl:next => next.hostname===base.hostname });
+    body = page.buffer.toString('utf8');
+    linkBase = page.url;
+  } else {
+    body = await readIndex(base, 1_200_000, accept);
+  }
   let records;
   if (/<rss\b/i.test(body.slice(0, 180)) && !/<!DOCTYPE|<!ENTITY/i.test(body)) {
     const item = XML.parse(body).rss?.channel?.item;
@@ -139,7 +176,7 @@ async function directoryLinks(directory, reported, plan) {
       .map(node => ({link:$(node).attr('href'),title:$(node).attr('title') || $(node).text()}));
   }
   const candidates = records.flatMap(row => {
-    const url = cleanUrl(row.link, page.url);
+    const url = cleanUrl(row.link, linkBase);
     const title = normalize(row.title,180);
     const site = discoverSource(url, directory.lane);
     if (!site || title.length<15 || url.href===base.href) return [];
