@@ -6,7 +6,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { parse } = require('node:url');
 const Database = require('better-sqlite3');
-const { handlePrivateRadar, isPrivateRadarMember } = require('../../routes/private-radar');
+const { handlePrivateRadar, isPrivateRadarMember, sendUnavailable } = require('../../routes/private-radar');
 
 function pdfFixture(label) {
   const stream = 'BT /F1 12 Tf 20 100 Td (' + label + ') Tj ET\n';
@@ -44,10 +44,15 @@ test('private radar over HTTP: pending auth, account allowlist, write-only produ
   assert.equal(isPrivateRadarMember(actualUser('unverified'), { EAGLEYE_PRIVATE_RADAR_MEMBER_IDS: 'reader-one,unverified' }), false);
   assert.equal(isPrivateRadarMember(actualUser('disabled'), { EAGLEYE_PRIVATE_RADAR_MEMBER_IDS: 'reader-one,disabled' }), false);
   const server = http.createServer((req, res) => handlePrivateRadar(req, res, parse(req.url, true),
-    { getUser, env, db: () => db, preview: req.headers['x-test-preview'] === 'on' }));
+    { getUser, env, db: () => db, preview: req.headers['x-test-preview'] === 'on' })
+    .catch(error => {
+      // Mirror server.js so a rejected handler cannot leave fetch waiting forever.
+      t.diagnostic(error.message);
+      return sendUnavailable(req, res);
+    }));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => { server.close(); db.close(); });
+  t.after(() => { server.close(); server.closeAllConnections(); db.close(); });
   const origin = 'http://127.0.0.1:' + server.address().port;
   const get = (path = '', id, headers = {}) => fetch(origin + '/api/private-radar' + path,
     { headers: { ...(id ? { cookie: 'test=' + id } : {}), ...headers } });
