@@ -4,10 +4,11 @@ const { promisify } = require('node:util');
 const { mkdtemp, writeFile, unlink, rmdir } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { load } = require('cheerio');
+const { load } = require('./html');
 
 const run = promisify(execFile);
 const MAX_PDF_BYTES = 24 * 1024 * 1024;
+const MAX_HTML_BYTES = 5 * 1024 * 1024;
 const ARXIV_ID = /^(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(?:v[1-9]\d*)?$/;
 const normalize = text => String(text || '').normalize('NFKC').replace(/\s+/gu, ' ').trim();
 
@@ -114,8 +115,8 @@ async function readPaperEvidence(paper) {
   let passages = [];
   const failures = [];
   try {
-    const html = await fetchArxiv('html/' + version, 5 * 1024 * 1024);
-    passages = selectPassages(passagesFromHtml(load(html)));
+    const html = await fetchArxiv('html/' + version, MAX_HTML_BYTES);
+    passages = selectPassages(passagesFromHtml(load(html, { maxBytes: MAX_HTML_BYTES })));
     if (!passages.length) throw new Error('No extractable HTML sections');
     mode = 'html';
   } catch (error) {

@@ -1,4 +1,4 @@
-const cheerio = require('cheerio');
+const { load } = require('./html');
 const { XMLParser } = require('fast-xml-parser');
 const { fetchPublic } = require('./publishing-media');
 const { dayFrom, normalize } = require('./bloomtaxon-research-sources');
@@ -115,7 +115,7 @@ async function readPrimary(url, site) {
     pinnedProxy:!new URL(url).hostname.endsWith('.cn'),
     allowUrl:next => firstParty(next, site) });
   if (!/html/i.test(page.contentType || '')) throw new Error('unreadable_primary');
-  const $ = cheerio.load(page.buffer.toString('utf8'));
+  const $ = load(page.buffer.toString('utf8'));
   const headline = normalize($('h1').first().text() || $('meta[property="og:title"]').attr('content') || $('title').text(), 180);
   const meta = pattern => $('meta').filter((_, node) =>
     pattern.test($(node).attr('name') || $(node).attr('property') || '')).first().attr('content');
@@ -171,7 +171,7 @@ async function directoryLinks(directory, reported, plan) {
     records = Array.isArray(item) ? item : item ? [item] : [];
     records = records.slice(0, 80).map(row => ({ link:row.link, title:row.title }));
   } else {
-    const $ = cheerio.load(body);
+    const $ = load(body);
     records = $('main a[href], li a[href], .list a[href]').toArray().slice(0, 200)
       .map(node => ({link:$(node).attr('href'),title:$(node).attr('title') || $(node).text()}));
   }

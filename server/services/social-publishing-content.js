@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { load } = require('cheerio');
+const { load } = require('./html');
 const sharp = require('sharp');
 const { parseTweet } = require('twitter-text');
 const markdown = require('markdown-it')({ html: false });

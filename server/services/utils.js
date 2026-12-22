@@ -183,6 +183,11 @@ function fetchOnce(targetUrl, options, signal, redirects = 0) {
     }
     const isHttps = parsed.protocol === 'https:';
     const timeoutMs = options.timeoutMs || parseInt(process.env.FETCH_TIMEOUT_MS || '15000', 10);
+    // Optional body cap. Connectors that scrape HTML pass the parser's byte
+    // limit (services/html.js) so the download itself is bounded as well; the
+    // error carries the same HTML_LIMIT/size shape as the parser's.
+    const maxBytes = Number.isFinite(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : null;
+    const tooLarge = () => Object.assign(new Error('Response exceeds size limit'), { name: 'HtmlLimitError', code: 'HTML_LIMIT', limit: 'size' });
     const reqOpts = {
       hostname: parsed.hostname,
       port: parsed.port || (isHttps ? 443 : 80),
@@ -230,14 +235,31 @@ function fetchOnce(targetUrl, options, signal, redirects = 0) {
           reject(err);
         }
       };
+      if (maxBytes && Number(proxyRes.headers['content-length']) > maxBytes) {
+        proxyRes.destroy();
+        reject(tooLarge());
+        return;
+      }
       const chunks = [];
+      let received = 0;
       proxyRes.on('error', reject);
-      proxyRes.on('data', c => chunks.push(c));
+      proxyRes.on('data', c => {
+        received += c.length;
+        if (maxBytes && received > maxBytes) {
+          proxyRes.destroy();
+          reject(tooLarge());
+          return;
+        }
+        chunks.push(c);
+      });
       proxyRes.on('end', () => {
         const buffer = Buffer.concat(chunks);
         if (options.gzip && proxyRes.headers['content-encoding']?.toLowerCase() === 'gzip') {
-          require('node:zlib').gunzip(buffer, { maxOutputLength: 4 * 1024 * 1024 },
-            (err, decoded) => err ? reject(err) : finish(decoded));
+          require('node:zlib').gunzip(buffer, { maxOutputLength: maxBytes ? Math.min(4 * 1024 * 1024, maxBytes) : 4 * 1024 * 1024 },
+            (err, decoded) => {
+              if (!err) finish(decoded);
+              else reject(err.code === 'ERR_BUFFER_TOO_LARGE' ? tooLarge() : err);
+            });
         } else {
           finish(buffer);
         }
@@ -258,6 +280,8 @@ function fetchOnce(targetUrl, options, signal, redirects = 0) {
  * fetchURL(url, options)
  *   options.timeoutMs / headers / signal — as before.
  *   options.gzip — request gzip and decode up to 4 MiB of compressed responses.
+ *   options.maxBytes                — reject with HTML_LIMIT/size (and close the
+ *                                     socket) once the body exceeds this many bytes.
  *   options.sleep(ms, { signal })        — injectable backoff timer (tests never wait).
  *   options.stats                        — counter channel: stats.retries accumulates
  *                                          across calls sharing one stats object and is
