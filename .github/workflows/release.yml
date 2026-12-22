@@ -33,8 +33,8 @@ jobs:
         run: |
           npm test
           npm run test:pipeline
-      - name: Runtime dependency audit
-        run: npm audit --omit=dev --audit-level=high
+      - name: Audit production and development dependencies
+        run: npm audit --include=dev --audit-level=moderate
       - name: KG worker tests
         run: |
           uv sync --locked --project kg-worker
