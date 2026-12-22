@@ -10,13 +10,17 @@ Default cadence (overridable by sources.expected_interval_hours): news 6h,
 release feeds 12h, papers and Xiaohongshu 24h, Startup Archive 168h. X remains
 owned by its existing independent 2h timer. source_collection_state persists
 next_due_at, last request/parse/commit, outcome and latest counts. Failures retry
-after 30m with exponential backoff capped at the source interval. Partial upstream
+after 5m, then 15m, 30m, 1h, 2h, 4h, 8h and 16h, capped at the source interval.
+Sources on a 12h+ cadence carry a fixed per-source offset of up to 20m so feeds
+sharing a host land in different rounds. Partial upstream
 failures use the same backoff, retain available items, and report `partial` rather
 than healthy. Manual bounded samples retry after 5m. Neither kind of partial round
 advances the full-feed commit checkpoint.
 
 Shared connector admission: 4 source rounds, 1 per source, 2 requests per host,
-500ms spacing per host. Tune COLLECTION_CONCURRENCY,
+500ms spacing per host. export.arxiv.org is pinned to 1 request at a time with
+3s spacing (the arXiv API terms), a 60s request idle timeout (ARXIV_TIMEOUT_MS,
+capped at 120s) and 429 as a retryable status. Tune COLLECTION_CONCURRENCY,
 COLLECTION_HOST_CONCURRENCY and COLLECTION_HOST_SPACING_MS. Host limits apply
 to shared HTTP/RSS transports; browser/CLI adapters retain their own pacing.
 These are process-local limits, not distributed locks.

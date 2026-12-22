@@ -7,6 +7,17 @@
 const { BaseConnector } = require('./base');
 const { fetchURL } = require('../services/utils');
 
+// export.arxiv.org regularly takes 12-26s per query during the collection
+// window (2026-12-11..21) against 0.6-2.1s off-peak. The default 15s idle
+// timeout turned one slow round into three timeouts plus 10s/45s backoffs
+// (102s, 2026-12-22 06:04 physical-ai-arxiv). 60s default, 120s cap.
+const ARXIV_DEFAULT_TIMEOUT_MS = 60000;
+const ARXIV_MAX_TIMEOUT_MS = 120000;
+function requestTimeoutMs() {
+  const raw = parseInt(process.env.ARXIV_TIMEOUT_MS || '', 10);
+  return Number.isFinite(raw) && raw > 0 ? Math.min(raw, ARXIV_MAX_TIMEOUT_MS) : ARXIV_DEFAULT_TIMEOUT_MS;
+}
+
 const SOURCE_CONFIG = {
   'neuroscience-arxiv': { query: 'cat:q-bio.NC', maxResults: 40 },
   'physical-ai-arxiv': {
@@ -103,8 +114,11 @@ class ArxivConnector extends BaseConnector {
 
   async fetch(date, opts = {}) {
     // Propagate failed requests so the source-health ledger can distinguish
-    // an unavailable feed from a genuine empty result.
-    const xml = await fetchURL(this.buildUrl(), { signal: opts.signal });
+    // an unavailable feed from a genuine empty result. 429 is retried here
+    // only: arXiv throttles by burst, while sec-8k/humanoid treat it as a block.
+    const xml = await fetchURL(this.buildUrl(), {
+      signal: opts.signal, timeoutMs: requestTimeoutMs(), retryStatuses: [429],
+    });
     return this.parseAtom(xml, date);
   }
 

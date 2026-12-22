@@ -25,6 +25,7 @@ function fetchFeedCurl(url, {signal,headers,stats,sleep}) {
       const error=new Error(`RSS upstream HTTP ${status}`);error.upstreamStatus=status;throw error;
     }
     return {body,notModified:status===304,etag:responseHeaders.etag,lastModified:responseHeaders['last-modified']};
-  },{signal,stats,sleep,label:url});
+    // --max-time 25 above is the per-attempt cost a retry must reserve.
+  },{signal,stats,sleep,requestCostMs:25000,label:url});
 }
 module.exports={fetchFeedCurl};
