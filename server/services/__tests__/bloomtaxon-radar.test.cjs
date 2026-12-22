@@ -29,7 +29,7 @@ function pdfFixture(label) {
   return Buffer.from(pdf);
 }
 
-test('private radar over HTTP: pending auth, account allowlist, write-only producer, replay and filters', async t => {
+test('BloomTaxon radar over HTTP: pending auth, account allowlist, write-only producer, replay and filters', async t => {
   const db = new Database(':memory:');
   db.exec(readFileSync(require.resolve('../../migrations/064_bloomtaxon_radar.sql'), 'utf8'));
   db.exec(readFileSync(require.resolve('../../migrations/065_bloomtaxon_digest_pdf.sql'), 'utf8'));

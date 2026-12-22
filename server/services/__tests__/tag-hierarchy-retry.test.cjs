@@ -31,7 +31,11 @@ function makeDb(tagRows) {
       };
     },
     transaction(fn) {
-      return () => fn();
+      // better-sqlite3 transaction functions carry the immediate/deferred/
+      // exclusive entry points; buildTagHierarchy commits with .immediate().
+      const run = () => fn();
+      run.immediate = run;
+      return run;
     },
   };
 }
