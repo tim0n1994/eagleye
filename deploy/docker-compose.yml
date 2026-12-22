@@ -23,6 +23,7 @@ services:
       - "3019:3019"
     environment:
       EAGLEYE_DB_PATH: /data/eagleye.db
+      EAGLEYE_SQLITE_BUSY_TIMEOUT_MS: ${EAGLEYE_SQLITE_BUSY_TIMEOUT_MS:-5000}
       EAGLEYE_HOST: 0.0.0.0
       EAGLEYE_HEALTH_PORT: 3019
     volumes:

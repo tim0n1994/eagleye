@@ -54,9 +54,11 @@ partial coverage when hit, and exposes only evidence in that read window.
 ## Runtime
 
 Migration 056 creates a durable insert-trigger queue and seeds existing items.
-A dedicated worker drains 200 records per SQLite transaction, yields 100ms
-between nonempty batches and polls every 5s when idle. A two-second lock timeout
-leaves the queue intact on failure. Matching/classification never blocks the
+A dedicated worker reads up to 200 records per pass, prepares text outside the
+write lock and commits up to 25 records per transaction. It yields 100ms after
+nonempty passes and polls every 5s when idle. A lock timeout leaves the current
+batch queued. The shared writer timeout defaults to 5000ms and is configured
+with `EAGLEYE_SQLITE_BUSY_TIMEOUT_MS`. Matching/classification never blocks the
 HTTP JavaScript thread. Analytics queries run in the existing read worker;
 quality responses cache for 60s and radar snapshots for 5 minutes.
 

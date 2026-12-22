@@ -58,6 +58,8 @@ Eagleye is a dataflow with memory:
 
 ## Design rules
 
+The [architecture review in Chinese](docs/architecture-axiomatic.zh.md) maps the main user journeys to their controls and records the staged changes and validation limits.
+
 ### Evidence before interpretation
 
 Every derived item should be traceable to the source material that produced it. A brief is a view over evidence, not a replacement for it.
