@@ -13,6 +13,21 @@ const { getDB } = require('../db/connection');
 const { resetAuthAttempts } = require('../services/rate-limit');
 const { sendJSON, sendError, readBody, authThrottled } = require('./_shared');
 
+// Expose the cooldown and recovery steps, even if the mail provider or
+// storage layer throws an unexpected exception containing private details.
+function sendVerificationFailure(res, error, pendingEmail) {
+  const limited = error?.status === 429;
+  const seconds = Number.isSafeInteger(error?.retryAfter) && error.retryAfter > 0 ? error.retryAfter : 60;
+  const message = limited ? `Too many attempts. Try again in ${seconds}s.`
+    : pendingEmail ? 'Verification email could not be sent. Use resend to try again later.'
+      : 'Verification email could not be sent. Try again later.';
+  res.setHeader('Retry-After', String(seconds));
+  return sendJSON(res, limited ? 429 : 503, {
+    error: message, retry_after: seconds,
+    ...(pendingEmail ? { pending_verification: true, email: pendingEmail } : {}),
+  });
+}
+
 function register(routes) {
   // ─── Auth Routes ──────────────────────────────────────────────────────
 
@@ -40,8 +55,7 @@ function register(routes) {
         const delivery = await auth.requestVerificationEmail(email, 'register', /^zh(?:-|,|;|$)/i.test(req.headers['accept-language'] || '') ? 'zh' : 'en');
         sendJSON(res, 200, { status:'ok', message:'Verification email accepted for sending', email, isFirstUser:user.isFirstUser, ...delivery });
       } catch (error) {
-        res.setHeader('Retry-After',String(error.retryAfter || 60));
-        return sendJSON(res,error.status || 503,{error:error.message,pending_verification:true,email,retry_after:error.retryAfter || 60});
+        return sendVerificationFailure(res, error, email);
       }
     } catch (err) {
       sendError(res, 500, err.message);
@@ -62,8 +76,7 @@ function register(routes) {
       }
       return sendJSON(res, 200, { status: 'ok', message: 'If registration is pending, a verification email has been accepted for sending.', retry_after:60 });
     } catch (error) {
-      res.setHeader('Retry-After',String(error.retryAfter || 60));
-      return sendJSON(res,error.status || 503,{error:error.message,retry_after:error.retryAfter || 60});
+      return sendVerificationFailure(res, error);
     }
   };
 

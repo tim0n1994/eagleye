@@ -1,4 +1,5 @@
 // @vitest-environment node
+const { collectionControlFor, installCollectionState } = require('./helpers/collection-fixture.cjs');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -7,6 +8,7 @@ const utils = require('../utils');
 const { describe, it, expect, beforeEach, afterEach } = globalThis;
 
 function harness(db, options = {}) {
+  const control = collectionControlFor(db);
   const cache = new Map();
   const requests = [];
   const enrichCalls = [];
@@ -41,6 +43,8 @@ function harness(db, options = {}) {
       AbortController: globalThis.AbortController,
       process: { env: { SYNC_ENRICH_BATCH_SIZE: '1600' } },
       require(name) {
+        if (name === '../services/collection-control') return control;
+        if (name === '../services/specialist-sources') return require('../specialist-sources');
         if (name === '../db/connection') return { getDB: () => db };
         if (name === '../services/utils') return { ...utils, fetchURL };
         if (name === '../services/date-contract') return require('../date-contract');
@@ -81,7 +85,12 @@ describe('bounded single-source sync', () => {
     db = new Database(':memory:');
     db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations/001_initial_schema.sql'), 'utf8'));
     db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations/033_item_time_contract.sql'), 'utf8'));
+    db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations/037_source_health.sql'), 'utf8'));
     db.exec(fs.readFileSync(path.resolve(__dirname, '../../migrations/040_outbox.sql'), 'utf8'));
+    installCollectionState(db);
+    // A recently completed round uses the normal 36h window.
+    db.prepare("INSERT INTO source_collection_state (slug,last_commit_at,next_due_at,outcome) VALUES ('hacker-news',?,?, 'empty')")
+      .run(new Date().toISOString(), new Date().toISOString());
   });
   afterEach(() => db.close());
 

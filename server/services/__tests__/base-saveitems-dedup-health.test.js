@@ -34,6 +34,7 @@
  */
 process.env.TZ = 'Asia/Shanghai';
 
+const { collectionControlFor } = require('./helpers/collection-fixture.cjs');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -69,6 +70,7 @@ function loadMigrator(db) {
 
 /* ---------- vm harness（模式照 sync-source.test.js）：connector 全部替换为可控 ScriptedConnector ---------- */
 function harness(db, options = {}) {
+  const control = collectionControlFor(db);
   const cache = new Map();
   const logs = [];
   const batches = options.batches || {}; // slug -> 原始条目数组（或 Error 使 fetch 抛错）
@@ -93,6 +95,8 @@ function harness(db, options = {}) {
       AbortController: globalThis.AbortController,
       process: { env: {} },
       require(name) {
+        if (name === '../services/collection-control') return control;
+        if (name === '../services/specialist-sources') return require('../specialist-sources');
         if (name === '../db/connection') return { getDB: () => db };
         if (name === '../services/utils') return utils;
         if (name === '../services/date-contract') return require('../date-contract');

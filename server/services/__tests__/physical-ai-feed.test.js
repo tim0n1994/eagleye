@@ -13,6 +13,7 @@ process.env.EAGLEYE_DB_PATH = path.join(directory, 'physical_ai_test.sqlite');
 
 const { getDB, closeDB } = require('../../db/connection');
 const registerPhysicalAiRoutes = require('../../routes/physical-ai');
+const { registerRoutes } = require('../../routes/api');
 const { getPhysicalAiSnapshot, getPhysicalAiItems } = require('../../services/physical-ai-feed');
 const { todayDigestDate } = require('../../services/date-contract');
 
@@ -261,9 +262,8 @@ describe('GET /api/physical-ai', () => {
   });
 
   it('registers on the aggregated /api router so the standard auth gate applies', () => {
-    const api = require('../../routes/api');
     const aggregated = {};
-    api.registerRoutes(aggregated);
+    registerRoutes(aggregated);
     expect(typeof aggregated['/api/physical-ai']).toBe('function');
   });
 

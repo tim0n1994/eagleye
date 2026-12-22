@@ -202,14 +202,16 @@ describe('topic detail page no longer offers research (topics.js:217, :274-293)'
     window.history.replaceState(null, '', '/topics/test-topic');
     document.body.innerHTML = '<main id="pageContent"></main>';
     vi.stubGlobal('fetch', vi.fn(async url => {
-      if (url === '/api/topics/test-topic') {
+      if (url === '/api/radar?view=topic&topic=test-topic') {
         return respond({
-          topic: { name: 'Test Topic', description: 'd', item_count: 1, growth_score: 1.5, status: 'active' },
-          items: [itemFixture()],
+          meta: { start: '2026-08-01', date: '2026-08-07', days: 7, generated_at: '2026-08-07T12:00:00Z' },
+          topic: { slug: 'test-topic', name: 'Test Topic', description: 'd' },
+          topic_stats: { count: 1, source_count: 1 },
+          related: [], entities: [],
+          events: [{ representative: itemFixture(), source_count: 1, evidence_count: 1, topics: ['test-topic'], entities: [], evidence: [itemFixture()] }],
         });
       }
-      if (url === '/api/topics/test-topic/timeline') return respond({ timeline: [] });
-      if (url === '/api/topics/test-topic/graph') return respond({ nodes: [] });
+      if (url === '/api/watchlist') return respond({ subs: [] });
       throw new Error(`Unexpected request: ${url}`);
     }));
   });
@@ -220,12 +222,13 @@ describe('topic detail page no longer offers research (topics.js:217, :274-293)'
 
   it('renders topic actions without the research-this-topic button or its wiring', async () => {
     await renderTopicDetailPage({ slug: 'test-topic' });
-    const actions = document.querySelector('.topic-detail-actions');
+    const actions = document.querySelector('.radar-topic-overview');
     expect(actions, 'topic detail header rendered (fixture sanity)').toBeTruthy();
     expect(document.querySelector('.topic-research-btn'), 'topic-research-btn must be gone').toBeNull();
     expect(document.querySelector('#pageContent .research-btn'), 'item-card research buttons must be gone too').toBeNull();
     expect(document.querySelector('#pageContent').textContent, 'Research this topic label must be gone').not.toContain('Research this topic');
-    expect(actions.querySelector('a[href="/api/topics/test-topic/feed.xml"]'), 'RSS link still rendered').toBeTruthy();
+    expect(actions.querySelector('button[data-follow-kind="topic"][data-follow-value="test-topic"]').getAttribute('aria-pressed')).toBe('false');
+    expect(document.querySelector('.radar-event h3 a').href).toBe(itemFixture().canonical_url);
   });
 });
 

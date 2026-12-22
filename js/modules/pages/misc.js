@@ -253,8 +253,12 @@ export async function renderRegister(_params) {
         body: JSON.stringify({ email }),
       });
       const data = await response.json().catch(() => ({}));
-      cooldown(Number(data.retry_after || response.headers.get('Retry-After')) || (response.ok ? 60 : 0));
-      if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+      const retryAfter = Number(data.retry_after || response.headers.get('Retry-After'));
+      if (!response.ok || data.error) {
+        cooldown(retryAfter);
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+      cooldown(retryAfter || 60);
       showVerification(email);
       deliveryStatus.textContent = zh ? '若该邮箱有待验证的注册，验证码已重新发送。请检查收件箱。' : 'If registration is pending for this email, a verification code has been resent. Check your inbox.';
     } catch (err) {

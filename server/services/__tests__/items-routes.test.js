@@ -18,7 +18,7 @@ let routes;
 beforeAll(() => {
   const db = getDB();
   db.exec([
-    'CREATE TABLE sources (id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, label TEXT NOT NULL)',
+    'CREATE TABLE sources (id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, label TEXT NOT NULL, label_zh TEXT)',
     `CREATE TABLE information_items (
       id TEXT PRIMARY KEY,
       source_id TEXT REFERENCES sources(id),
@@ -39,7 +39,7 @@ beforeAll(() => {
     'CREATE TABLE item_tags (item_id TEXT NOT NULL, tag_id TEXT NOT NULL, confidence REAL DEFAULT 0)',
   ].join(';\n'));
 
-  db.prepare("INSERT INTO sources (id, slug, label) VALUES ('src-1', 'test-source', 'Test Source')").run();
+  db.prepare("INSERT INTO sources (id, slug, label, label_zh) VALUES ('src-1', 'test-source', 'Test Source', '测试源')").run();
   db.prepare(`INSERT INTO information_items
     (id, source_id, canonical_url, title, digest_date, source_payload, normalized_payload, popularity, score, published_at)
     VALUES ('item-1', 'src-1', 'https://example.com/a', 'Item One', '2026-10-23', '{}', '{}', '{}', 1, '2026-10-23T00:00:00Z')`).run();
@@ -83,6 +83,7 @@ describe('items detail route', () => {
   it('offers chronological, deduplicated briefings while retaining legacy ranking', () => {
     const legacy = call(routes['/api/items']);
     expect(legacy.body.items.map(i => i.id)).toEqual(['item-3', 'item-1', 'item-2', 'placeholder']);
+    expect(legacy.body.items[0].source_label_zh).toBe('测试源');
     const briefing = call(routes['/api/items'], { query: { sort: 'recent', dedupe: '1', exclude_placeholders: '1', limit: '2' } });
     expect(briefing.body.items.map(i => i.id)).toEqual(['item-2', 'item-1']);
     expect(briefing.body.total).toBe(2);
@@ -92,6 +93,7 @@ describe('items detail route', () => {
     expect(status).toBe(200);
     expect(body.status).toBe('ok');
     expect(body.item.id).toBe('item-1');
+    expect(body.item.source_label_zh).toBe('测试源');
     expect(body.item.ai_summary.one_liner_zh).toBe('一句话摘要');
     expect(body.item.topics).toHaveLength(1);
     expect(body.item.tags).toHaveLength(1);

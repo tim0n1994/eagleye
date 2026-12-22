@@ -28,6 +28,7 @@
  * 脚本化 fetch（rss.js:311 useNative 走原生 fetch 才能看见 304 状态），零真实网络。
  */
 
+const { collectionControlFor, installCollectionState } = require('./helpers/collection-fixture.cjs');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -72,12 +73,15 @@ function freshDB({ onlyTechmeme = false } = {}) {
   db.exec(migration('019_seen_items.sql')); // 028 搬迁语句引用 seen_items
   db.exec(migration('026_users.sql')); // 028 搬迁子查询引用 users 表
   db.exec(migration('028_user_scoped_data.sql'));
+  db.exec(migration('037_source_health.sql'));
+  installCollectionState(db);
   if (onlyTechmeme) db.prepare('UPDATE sources SET is_active = 0 WHERE slug != ?').run(SLUG);
   return db;
 }
 
 /* ---------- vm harness：console 捕获（log|info|debug|warn → logs，error → errors） ---------- */
 function harness(db, fetchImpl) {
+  const control = collectionControlFor(db);
   const cache = new Map();
   const logs = [];
   const errors = [];
@@ -114,6 +118,8 @@ function harness(db, fetchImpl) {
       performance,
       process: { env: {}, hrtime: process.hrtime, nextTick: process.nextTick }, // RSS_CONDITIONAL 默认 ON
       require(name) {
+        if (name === '../services/collection-control') return control;
+        if (name === '../services/specialist-sources') return require('../specialist-sources');
         if (name === '../db/connection') return { getDB: () => db };
         if (name === '../services/utils') return utils;
         if (name === '../services/date-contract') return require('../date-contract');

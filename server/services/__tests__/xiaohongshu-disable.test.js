@@ -29,6 +29,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+const { installCollectionState } = require('./helpers/collection-fixture.cjs');
 const Module = require('node:module');
 
 const { readXiaohongshuConfig, REPO_CONFIG_PATH } = require('../../services/xiaohongshu-config.js');
@@ -121,7 +122,8 @@ describe('D5 xiaohongshu disable', () => {
   it('guard: fetchAllSources schedules only is_active=1 sources (the is_active=0 disable switch)', async () => {
     const Database = require('better-sqlite3');
     const db = new Database(':memory:');
-    db.exec('CREATE TABLE sources (id INTEGER PRIMARY KEY, slug TEXT, is_active INTEGER)');
+    db.exec('CREATE TABLE sources (id INTEGER PRIMARY KEY, slug TEXT UNIQUE, is_active INTEGER)');
+    installCollectionState(db);
     db.prepare('INSERT INTO sources (slug, is_active) VALUES (?, 1)').run('still-active-source');
     db.prepare('INSERT INTO sources (slug, is_active) VALUES (?, 0)').run('disabled-source');
 

@@ -4,7 +4,7 @@
 /**
  * D2 日期契约（时间窗判新）— connector 过滤行为测试（RED 先行）。
  *
- * 契约（对每个 connector 的 fetch(compactDigestDate)）：
+ * 滑动时间窗来源契约（通用 RSS、创业档案和 SEC 适用各自回补规则）：
  *   1. 条目发布时间 ≥ now − 36h 且 ≤ now + 1h（闭区间）→ 保留；
  *      其中“发布时间在窗内、但条目 UTC 日期 ≠ 本地 digest 日期”的条目必须保留
  *      （旧的 UTC 日期严格相等过滤在 01:00 CST 调度时会错杀全部条目）。
@@ -195,7 +195,7 @@ describe('D2 connector date-window filtering (01:00 CST schedule)', () => {
     expectWindowContract(items, { in: 'https://www.v2ex.com/t/1', old: 'https://www.v2ex.com/t/2', fut: 'https://www.v2ex.com/t/3' });
   });
 
-  it('rss (techmeme/solidot shared RSSConnector) keeps the in-window cross-UTC-day item, drops stale and future items', async () => {
+  it('RSS preserves the full publisher feed and its timestamps under the requested digest', async () => {
     // 001 迁移已种子 techmeme（s005），这里只把 feed_url 指到 mock（无种子行时插入）
     db.prepare(`
       INSERT INTO sources (id, slug, label, feed_url) VALUES ('src-tm', 'techmeme', 'Techmeme', 'https://mock.local/techmeme.xml')
@@ -213,7 +213,11 @@ describe('D2 connector date-window filtering (01:00 CST schedule)', () => {
     });
     const { RSSConnector } = h.load('connectors/rss.js');
     const items = await new RSSConnector('techmeme').fetch(DIGEST);
-    expectWindowContract(items, { in: 'https://example.com/tm-in', old: 'https://example.com/tm-old', fut: 'https://example.com/tm-fut' });
+    expect(items.map(i => [i.canonical_url, i.published_at, normalizeDigestDate(i.digest_date)])).toEqual([
+      ['https://example.com/tm-in', isoDate(T_IN), DIGEST_CANONICAL],
+      ['https://example.com/tm-old', isoDate(T_OLD), DIGEST_CANONICAL],
+      ['https://example.com/tm-fut', isoDate(T_FUT), DIGEST_CANONICAL],
+    ]);
   });
 
   it('physical-ai-humanoid RSS keeps the in-window cross-UTC-day item, drops stale and future items', async () => {
@@ -298,52 +302,47 @@ describe('D2 connector date-window filtering (01:00 CST schedule)', () => {
     expect(items).toHaveLength(0);
   });
 
-  it('startup-archive window-filters the <time> day string and takes digest_date from the request (D2 review gap)', async () => {
-    // 页面结构（React SSR）：<time>Mon D, YYYY</time> ... <h2>Person on insight</h2>。
-    // 三天字号距 25h/73h/未来 23h（按 CST 或 UTC 解析均不翻转归属）。
-    // 旧代码 dateStr !== date 为恒真式（从不过滤），历史语录每轮以当日 digest_date 重放。
-    const html = [
-      '<time>Oct 19, 2026</time><h2>Ada on shipping fast</h2>',
-      '<time>Oct 16, 2026</time><h2>Grace on compilers</h2>',
-      '<time>Oct 21, 2026</time><h2>Linus on the future</h2>',
-    ].join('\n');
-    const h = buildHarness(db, (url) => {
-      if (url === 'https://www.startuparchive.org/') return html;
-      return new Error(`unexpected url ${url}`);
+  it('startup-archive preserves individual evergreen articles from its configured publisher RSS', async () => {
+    const url = 'https://mock.local/founders.xml';
+    db.prepare('UPDATE sources SET feed_url = ? WHERE slug = ?').run(url, 'startup-archive');
+    const h = buildHarness(db, request => {
+      if (request !== url) throw new Error('Unexpected archive URL');
+      return rssXml([
+        ['Ada on shipping', 'https://ex.com/ada', T_IN],
+        ['Grace on compilers', 'https://ex.com/grace', T_OLD],
+      ]);
     });
     const { StartupArchiveConnector } = h.load('connectors/startup-archive.js');
     const items = await new StartupArchiveConnector().fetch(DIGEST);
-    // 站点条目共用同一 canonical_url（connector 固定 url），故按标题断言窗口行为
-    const titles = items.map((i) => i.title);
-    expect(titles.some((t) => t.includes('Ada')), '01:00 CST 窗内（UTC 前一日）条目必须保留').toBe(true);
-    expect(titles.some((t) => t.includes('Grace')), '40h 级别窗外条目必须剔除（恒真式已根治）').toBe(false);
-    expect(titles.some((t) => t.includes('Linus')), 'now+1h 之后的未来条目必须剔除').toBe(false);
-    expect(items).toHaveLength(1);
-    expect(normalizeDigestDate(items[0].digest_date), 'digest_date 必须取本轮传入的 digest 日期').toBe(DIGEST_CANONICAL);
+    expect(h.calls).toEqual([url]);
+    expect(items.map(i => [i.canonical_url, i.published_at, normalizeDigestDate(i.digest_date),
+      JSON.parse(i.source_payload).content_kind])).toEqual([
+      ['https://ex.com/ada', isoDate(T_IN), DIGEST_CANONICAL, 'founder_archive'],
+      ['https://ex.com/grace', isoDate(T_OLD), DIGEST_CANONICAL, 'founder_archive'],
+    ]);
   });
 
-  it('sec-8k window-filters filingDate and takes digest_date from the request (D2 review gap)', async () => {
+  it('sec-8k retains filings across the seven-day overlap and excludes future and older filings', async () => {
     // 只放行 NVDA（cik 0001045810）一家：其余 26 家抛错走 catch，
     // 既省时也免去每家 200ms 的 SEC 限速睡眠。
     const h = buildHarness(db, (url) => {
       if (url === 'https://data.sec.gov/submissions/CIK0001045810.json') {
         return JSON.stringify({ filings: { recent: {
-          form: ['8-K', '8-K', '8-K', '10-K'],
-          filingDate: ['2026-10-19', '2026-10-16', '2026-10-21', '2026-10-19'],
-          accessionNumber: ['0001045810-26-000001', '0001045810-26-000002', '0001045810-26-000003', '0001045810-26-000004'],
-          primaryDocument: ['nvda8k.htm', 'nvda8k2.htm', 'nvda8k3.htm', 'nvda10k.htm'],
-          items: ['2.02', '5.02', '8.01', ''],
+          form: ['8-K', '8-K', '8-K', '10-K', '8-K'],
+          filingDate: ['2026-10-19', '2026-10-16', '2026-10-21', '2026-10-19', '2026-10-12'],
+          accessionNumber: ['0001045810-26-000001', '0001045810-26-000002', '0001045810-26-000003', '0001045810-26-000004', '0001045810-26-000005'],
+          primaryDocument: ['nvda8k.htm', 'nvda8k2.htm', 'nvda8k3.htm', 'nvda10k.htm', 'old8k.htm'],
+          items: ['2.02', '5.02', '8.01', '', '5.02'],
         } } });
       }
       return new Error('offline');
     });
     const { SEC8KConnector } = h.load('connectors/sec-8k.js');
     const items = await new SEC8KConnector().fetch(DIGEST);
-    expectWindowContract(items, {
-      in: 'https://www.sec.gov/Archives/edgar/data/1045810/000104581026000001/nvda8k.htm',
-      old: 'https://www.sec.gov/Archives/edgar/data/1045810/000104581026000002/nvda8k2.htm',
-      fut: 'https://www.sec.gov/Archives/edgar/data/1045810/000104581026000003/nvda8k3.htm',
-    });
+    expect(items.map(i => [i.canonical_url, i.published_at, normalizeDigestDate(i.digest_date)])).toEqual([
+      ['https://www.sec.gov/Archives/edgar/data/1045810/000104581026000001/nvda8k.htm', isoDate(Date.UTC(2026, 9, 19)), DIGEST_CANONICAL],
+      ['https://www.sec.gov/Archives/edgar/data/1045810/000104581026000002/nvda8k2.htm', isoDate(Date.UTC(2026, 9, 16)), DIGEST_CANONICAL],
+    ]);
   });
 
   it('sec-8k stops immediately when SEC blocks the host', async () => {

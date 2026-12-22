@@ -53,7 +53,7 @@ vi.mock('../pages/shared.js', async importOriginal => ({
   ...await importOriginal(),
   fetchJSON: vi.fn(),
 }));
-vi.mock('../i18n.js', () => ({ getLanguage: () => 'en', t: key => key }));
+import { setLanguage } from '../i18n.js';
 vi.mock('../router.js', () => ({ router: { onCleanup: vi.fn() } }));
 
 import { fetchJSON } from '../pages/shared.js';
@@ -123,6 +123,7 @@ describe('R1.1 stale badge reads a field that dup-only rounds refresh', () => {
   describe('/sources card rendering applies the field to the badge', () => {
     beforeEach(() => {
       vi.clearAllMocks();
+      setLanguage('en');
       document.body.innerHTML = '<div id="pageContent"></div>';
       window.history.replaceState({}, '', '/');
       // renderSources calls isStaleSource(src) without an explicit now — fake
@@ -138,11 +139,11 @@ describe('R1.1 stale badge reads a field that dup-only rounds refresh', () => {
     it('dup-only source renders without the stale badge; genuinely stale source keeps it', async () => {
       fetchJSON.mockResolvedValue({
         sources: [
-          { id: 1, slug: 'all-dups', label: 'DupOnly Source', is_active: 1,
+          { id: 1, group: 'public', last_attempt_at: isoFromNow(2), slug: 'all-dups', label: 'DupOnly Source', is_active: 1,
             today_items: 0, total_items: 50,
             last_success_at: isoFromNow(2), last_fetched_at: isoFromNow(72),
             consecutive_empty: 0, health_status: 'healthy' },
-          { id: 2, slug: 'dead-week', label: 'Dead Week', is_active: 1,
+          { id: 2, group: 'public', last_attempt_at: isoFromNow(24 * 7), slug: 'dead-week', label: 'Dead Week', is_active: 1,
             today_items: 0, total_items: 60,
             last_success_at: isoFromNow(24 * 7), last_fetched_at: isoFromNow(24 * 7) },
         ],

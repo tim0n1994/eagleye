@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { UI } from '../ui.js';
-import { getLanguage } from '../i18n.js';
+import { getLanguage, t } from '../i18n.js';
 
 describe('UI', () => {
   beforeEach(() => {
@@ -119,7 +119,7 @@ describe('UI', () => {
 
     const html = UI.dom.categoryList.innerHTML;
     expect(html).toContain(allLabel);
-    expect(html).toContain('LIVE');
+    expect(UI.dom.categoryList.querySelector('[data-category="All"] .category-count').textContent).toBe(t('common.live'));
     expect(html).toContain('GitHub');
     expect(html).toContain('10');
     expect(html).toContain('AI');
@@ -181,9 +181,7 @@ describe('UI', () => {
   it('renderModules shows empty state for no items', () => {
     UI.cacheDom();
     UI.renderModules([]);
-    const html = UI.dom.itemsGrid.innerHTML;
-    expect(html).toContain('SIGNAL LOST');
-    expect(html).toContain('NO ITEMS FOUND');
+    expect(UI.dom.itemsGrid.textContent.trim()).toBe(t('common.signal_lost'));
   });
 
   it('renderModules filters items by search query', () => {
