@@ -746,6 +746,8 @@ Python worker 负责：
 }
 ```
 
+接口在只读快照里计算表总数、各来源覆盖率、向量模型和最近运行。KG 指标随两小时一次的 drainer 变动，最近一次算好的响应保存在数据库旁的 `eagleye.db.kg-metrics.json`：进程启动时先返回这份快照，`computed_at` 标明计算时间，最长接受 24 小时内的快照，同时由 worker 在后台重新计算并写回文件。没有可用快照时首个请求等待一次冷计算。
+
 ### 7.2 Item KG
 
 `GET /api/items/:id/kg`
