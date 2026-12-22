@@ -43,6 +43,9 @@ const RETRY_BACKOFF_MS = [10000, 45000];
 // constant — the retry decision must not depend on ambient env at decision
 // time — and it matches that default. "One more retry fits" therefore means
 // remaining >= backoff + 15s.
+// A connector that sets its own request timeout (fetchURL options.timeoutMs,
+// e.g. the 60s arXiv request) passes it as requestCostMs so a long request is
+// never mistaken for a 15s one in that check.
 const RETRY_REQUEST_COST_MS = 15000;
 const TLS_DISCONNECT_MSG = 'Client network socket disconnected before secure TLS connection was established';
 
@@ -81,11 +84,11 @@ function currentFetchDeadline() {
  * UND_ERR_*_TIMEOUT), so the cause chain is classified too. Not retryable =
  * cancellation (AbortError), HTTP 4xx and 304, anything else.
  */
-function isRetryableFetchError(err, depth = 0) {
+function isRetryableFetchError(err, depth = 0, retryStatuses = []) {
   if (!err || typeof err !== 'object') return false;
   if (err.name === 'AbortError') return false;
   if (depth < 3 && err.cause && typeof err.cause === 'object' && err.cause !== err
-    && isRetryableFetchError(err.cause, depth + 1)) return true;
+    && isRetryableFetchError(err.cause, depth + 1, retryStatuses)) return true;
   const code = String(err.code || '');
   const msg = String(err.message || '');
   if (['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE'].includes(code)) return true;
@@ -93,6 +96,7 @@ function isRetryableFetchError(err, depth = 0) {
   if (msg.includes(TLS_DISCONNECT_MSG)) return true;
   if (/socket hang up|ECONNRESET|ETIMEDOUT/i.test(msg)) return true;
   const status = Number(err.upstreamStatus ?? (msg.match(/^Upstream (\d{3})\b/) || [])[1]);
+  if (retryStatuses.includes(status)) return true;
   return status >= 500 && status <= 599;
 }
 
@@ -115,6 +119,10 @@ function defaultSleep(ms, { signal } = {}) {
  *   no sleep, no new request (案1: backoffs must never eat through the
  *   per-source budget). No deadline → unlimited (retry the full table).
  *   options.label — for the retry log line.
+ *   options.requestCostMs — cost of one more attempt in the budget check
+ *   (defaults to RETRY_REQUEST_COST_MS; fetchURL passes its request timeout).
+ *   options.retryStatuses — upstream statuses besides 5xx that may be
+ *   retried, for hosts whose 4xx-shaped throttling is transient (arXiv 429).
  */
 async function withFetchRetry(attempt, options = {}) {
   const store = fetchContext.getStore();
@@ -126,6 +134,10 @@ async function withFetchRetry(attempt, options = {}) {
   const rawDeadline = options.deadline ?? store?.deadline;
   const deadline = Number.isFinite(rawDeadline) ? Number(rawDeadline) : null;
   const label = options.label || 'fetch';
+  const requestCostMs = Number.isFinite(options.requestCostMs) && options.requestCostMs > 0
+    ? options.requestCostMs : RETRY_REQUEST_COST_MS;
+  const retryStatuses = Array.isArray(options.retryStatuses)
+    ? options.retryStatuses.map(Number).filter(Number.isInteger) : [];
   signal?.throwIfAborted();
   let retries = 0;
   try {
@@ -135,7 +147,7 @@ async function withFetchRetry(attempt, options = {}) {
         if (stats) stats.requestSucceeded = true;
         return result;
       } catch (err) {
-        if (retries >= RETRY_BACKOFF_MS.length || !isRetryableFetchError(err)) throw err;
+        if (retries >= RETRY_BACKOFF_MS.length || !isRetryableFetchError(err, 0, retryStatuses)) throw err;
         signal?.throwIfAborted();
         const waitMs = RETRY_BACKOFF_MS[retries];
         // 案1: budget-aware retry. A retry is only worth starting when the
@@ -145,8 +157,8 @@ async function withFetchRetry(attempt, options = {}) {
         // ("exceeded <budget>ms budget" ERRORED, the 01:00 incident shape).
         if (deadline !== null) {
           const remainingMs = deadline - Date.now();
-          if (remainingMs < waitMs + RETRY_REQUEST_COST_MS) {
-            console.warn(`  ⏱ fetch retry skipped — ${Math.round(remainingMs / 1000)}s left of budget < ${Math.round(waitMs / 1000)}s backoff + ${Math.round(RETRY_REQUEST_COST_MS / 1000)}s request — ${label}: ${err.message}`);
+          if (remainingMs < waitMs + requestCostMs) {
+            console.warn(`  ⏱ fetch retry skipped — ${Math.round(remainingMs / 1000)}s left of budget < ${Math.round(waitMs / 1000)}s backoff + ${Math.round(requestCostMs / 1000)}s request — ${label}: ${err.message}`);
             throw err;
           }
         }
@@ -243,16 +255,24 @@ function fetchOnce(targetUrl, options, signal, redirects = 0) {
  *                                          withFetchRetry; a retry only starts when the
  *                                          remaining budget covers backoff + one request.
  *                                          Overrides the ambient fetchSource deadline.
+ *   options.retryStatuses                — upstream statuses besides 5xx that
+ *                                          withFetchRetry may retry (opt-in).
  * Without explicit stats/signal/deadline the ambient fetchSource context (see
  * runWithFetchContext) is used, so every connector gets counted, cancelled and
  * budget-constrained. Retry policy lives in withFetchRetry.
  */
 function fetchURL(targetUrl, options = {}) {
-  return withFetchRetry(({ signal }) => fetchOnce(targetUrl, options, signal), {
+  // Resolved once per request: the per-attempt idle timeout and the cost of
+  // one more attempt in the budget check share one number.
+  const requested = Number(options.timeoutMs || parseInt(process.env.FETCH_TIMEOUT_MS || '15000', 10));
+  const timeoutMs = Number.isFinite(requested) && requested > 0 ? requested : 15000;
+  return withFetchRetry(({ signal }) => fetchOnce(targetUrl, { ...options, timeoutMs }, signal), {
     signal: options.signal,
     stats: options.stats,
     sleep: options.sleep,
     deadline: options.deadline,
+    requestCostMs: timeoutMs,
+    retryStatuses: options.retryStatuses,
     label: targetUrl,
   });
 }
