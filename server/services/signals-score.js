@@ -6,7 +6,7 @@
  * and actionability. Writes signal_scores.
  */
 
-const { getDB } = require('../db/connection');
+const { getDB, writeTransaction } = require('../db/connection');
 const { taskContext } = require('./llm-shared');
 const { normalizeDigestDate } = require('./date-contract');
 const { buildCrossSourceEvidence, describeEvidence } = require('./cross-source-evidence');
@@ -125,9 +125,9 @@ function computeVelocity(item, db) {
 
 // Keep graph lookups off the HTTP thread. The worker only reads; this
 // process still owns the job lease and rechecks it in the write transaction.
-async function backfillRecentSignals({ limit = 100, jobId, signal, leaseLost }) {
+async function backfillRecentSignals({ limit = 100, jobId, signal }) {
   const { Worker } = require('node:worker_threads');
-  const context = taskContext({ jobId, signal, leaseLost, localBackfill: true }, require('./jobs'));
+  const context = taskContext({ jobId, signal, localBackfill: true }, require('./jobs'));
   if (context.isCancelled()) return { scored: 0, cancelled: true };
   const db = getDB();
   const worker = new Worker(require.resolve('./signal-backfill-worker'), {
@@ -395,7 +395,7 @@ async function computeScoreRows(db, items, context) {
     const evidenceSummary = [
       context.localBackfill && '本地规则补分', cls.reason_zh, describeEvidence(crossSourceEvidence.get(item.id)),
     ].filter(Boolean).join('；');
-    return { id: item.id, sourceSlug: item.source_slug, signalType, novelty: item.novelty, velocity: item.velocity,
+    return { id: item.id, signalType, novelty: item.novelty, velocity: item.velocity,
       crossSource: item.crossSource, sourceScore: item.sourceScore, thesisMatch,
       actionability, finalAlpha, consensusPenalty, evidenceSummary };
   });
@@ -404,7 +404,7 @@ async function computeScoreRows(db, items, context) {
 function writeScores(db, scoreRows, context) {
   if (context.isCancelled()) return { scored: 0, cancelled: true };
   if (!scoreRows.length) return { scored: 0 };
-  const itemIds = scoreRows.filter(row => !row.sourceSlug || row.sourceSlug === 'x-following').map(row => row.id);
+  const itemIds = scoreRows.map(row => row.id);
   const insertScore = db.prepare(`
     INSERT OR REPLACE INTO signal_scores
       (item_id, signal_type, novelty_score, velocity_score, cross_source_score,
@@ -416,23 +416,16 @@ function writeScores(db, scoreRows, context) {
   `);
 
   // A request can be cancelled and an X account can be blocked during classification.
-  const { readBlocklist, isBlocked } = require('./x-following-config');
-  const scored = db.transaction(() => {
-    if (context.isCancelled() || context.leaseLost?.()) return 0;
-    const handles = readBlocklist();
-    const blocked = new Set();
-    if (handles.size && itemIds.length) {
-      const authors = db.prepare(`SELECT i.id, i.author FROM information_items i
-        JOIN sources s ON s.id=i.source_id WHERE s.slug='x-following'
-        AND i.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(itemIds));
-      for (const item of authors) if (isBlocked(item.author, handles)) blocked.add(item.id);
-    }
+  const { blockedSignalItemIds } = require('./x-following-config');
+  const scored = writeTransaction(db, 'signal-scores', () => {
+    if (context.isCancelled()) return 0;
+    const blocked = blockedSignalItemIds(db, itemIds);
     let writes = 0;
     for (const row of scoreRows) {
       if (!blocked.has(row.id)) writes += insertScore.run(row).changes;
     }
     return writes;
-  }).immediate();
+  });
   return { scored, ...(context.isCancelled() ? { cancelled: true } : {}) };
 }
 

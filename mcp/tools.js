@@ -8,16 +8,18 @@
 const { z } = require('zod');
 const queries = require('./queries');
 const research = require('./research');
+const bloomtaxon = require('./bloomtaxon');
+const weeklyPublisher = require('./weekly-publish');
 
 const RESPONSE_CAP_BYTES = 256 * 1024;
 
 function enforceCap(result) {
-  const json = JSON.stringify(result);
-  if (json.length <= RESPONSE_CAP_BYTES) return result;
+  const byteSize = Buffer.byteLength(JSON.stringify(result), 'utf8');
+  if (byteSize <= RESPONSE_CAP_BYTES) return result;
   return {
     truncated: true,
     note: 'Response exceeded 256KB and was dropped. Narrow your filters.',
-    byte_size: json.length,
+    byte_size: byteSize,
   };
 }
 
@@ -29,14 +31,27 @@ function guard(enabledRef) {
   }
 }
 
-function registerTools(server, enabledRef) {
+function registerTools(server, enabledRef, weekly = false) {
+  if (process.env.EAGLEYE_MCP_WEEKLY_PUBLISH_KEY_FILE?.trim()) {
+    server.registerTool('publish_bloomtaxon_weekly', {
+      title: 'Publish BloomTaxon innovation education weekly research',
+      description: 'Save the finished private weekly report and its new findings to Eagleye. Requires the authorized weekly connection. Retry the exact same payload if a receipt was lost. For a correction, increment revision and include the prior receipt SHA-256 in supersedes.',
+      inputSchema: weeklyPublisher.inputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async args => {
+      guard(enabledRef);
+      if (!weekly) throw new Error('Weekly publication requires the authorized connection');
+      const receipt = await weeklyPublisher.publish(args);
+      return { content: [{ type: 'text', text: JSON.stringify(receipt) }] };
+    });
+  }
   const register = (name, config, handler) => server.registerTool(name, {
     ...config,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, handler);
   const wrap = (fn) => async (args) => {
     guard(enabledRef);
-    return { content: [{ type: 'text', text: JSON.stringify(enforceCap(queries.redactSecrets(fn(args || {})))) }] };
+    return { content: [{ type: 'text', text: JSON.stringify(enforceCap(queries.redactSecrets(await fn(args || {})))) }] };
   };
 
   const researchWrap = (fn) => async (args) => {
@@ -97,13 +112,21 @@ function registerTools(server, enabledRef) {
       limit: z.number().int().min(1).max(200).optional(),
       offset: z.number().int().min(0).optional(),
     },
-  }, wrap((args) => queries.searchItems(args)));
+  }, wrap((args) => {
+    if (!bloomtaxon.sources.has(args.source_id)) return queries.searchItems(args);
+    if (!weekly) throw new Error('Private source unavailable');
+    return bloomtaxon.search(queries.getRoDB(), args);
+  }));
 
   register('get_item', {
     title: 'Get item detail',
     description: 'One item with its AI summary, signal scores and topics by item id (from search_items).',
     inputSchema: { id: z.string().min(1).max(128).describe('Item id') },
   }, wrap((args) => {
+    if (args.id.startsWith('bt:')) {
+      if (!weekly) throw new Error('Private source unavailable');
+      return bloomtaxon.detail(queries.getRoDB(), args.id);
+    }
     const row = queries.getItem(args);
     if (!row) throw new Error(`Item not found: ${args.id}`);
     return row;

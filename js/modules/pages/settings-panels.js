@@ -218,7 +218,7 @@ export async function refreshSystemHealth() {
       stat(zh ? '未分类' : 'Uncategorized', uncPct) +
       stat(zh ? '实体' : 'Entities', number(s.entities)) +
       stat(zh ? '研究报告' : 'Reports', number(s.research_reports)) +
-      stat(zh ? 'KG 特征覆盖' : 'KG feature coverage', pct(s.kg_features, s.total_items)) +
+      stat(zh ? 'KG 特征覆盖（全源去重）' : 'KG features (all sources, deduplicated)', pct(s.kg_features, s.total_items)) +
       `</div>` +
       `<div class="metrics-block" style="margin-top:12px">` +
       `<p role="status">${escapeHtml(freshness(s.data_freshness))} · ${zh ? '最新数据日期' : 'Latest data date'}: ${escapeHtml(s.latest_digest_date || unknown)}</p>` +
@@ -227,6 +227,7 @@ export async function refreshSystemHealth() {
       (s.total_items === 0 ? `<p class="subtle">${zh ? '无数据，覆盖率不适用。' : 'No data; coverage is not applicable.'}</p>` : '') +
       (s.translation_backlog > 0 ? `<p class="subtle">${zh ? '翻译积压' : 'Translation backlog'}: ${s.translation_backlog}</p>` : '') +
       `<p class="subtle">${zh ? '数据库大小' : 'DB size'}: ${number(s.db_size_mb)} MB</p>` +
+      `<p class="subtle">${zh ? '图谱可处理（活跃源去重）' : 'Eligible KG items (active sources, deduplicated)'} ${number(s.kg_workload?.eligible)} · ${zh ? '产物齐全' : 'Ready'} ${number(s.kg_workload?.ready)} · ${zh ? '待处理' : 'Pending'} ${number(s.kg_workload?.pending)} · ${escapeHtml(s.kg_workload?.backend || unknown)}</p>` +
       (s.vector_models || []).map(v => `<p class="subtle">${escapeHtml(v.model_name)} · ${escapeHtml(v.vector_type || unknown)} · ${v.kind === 'hash' ? (zh ? '哈希向量（非语义模型）' : 'Hash vectors (not semantic embeddings)') : v.kind === 'semantic' ? (zh ? '语义向量' : 'Semantic vectors') : unknown}: ${number(v.items)} / ${number(s.total_items)} (${pct(v.items, s.total_items)})</p>`).join('') +
       `<p class="subtle">${zh ? '最近流水线' : 'Latest pipeline'}: ${s.last_pipeline ? escapeHtml(s.last_pipeline.status) + ' · ' + escapeHtml(s.last_pipeline.completed_at || s.last_pipeline.created_at || unknown) : (zh ? '无运行记录' : 'No recorded run')}${s.last_pipeline?.stages_known === false ? ` · ${zh ? '阶段详情未知' : 'Stage details unknown'}` : ''}</p>` +
       (s.last_pipeline?.failed_stages || []).map(stage => `<p class="subtle">${escapeHtml(stage.key || unknown)}: ${escapeHtml(stage.error || (zh ? '阶段失败' : 'Stage failed'))}</p>`).join('') +

@@ -23,6 +23,7 @@
  */
 
 const { randomUUID } = require('node:crypto');
+const { writeTransaction } = require('../db/connection');
 
 const DEFAULT_LIMIT = 100;
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -89,16 +90,17 @@ async function drainOutbox(db, handler, { limit = DEFAULT_LIMIT, maxAttempts = D
   assertPositiveInteger(maxAttempts, 'maxAttempts');
 
   const pending = db.prepare(`
-    SELECT id, event_type, payload, unique_key, attempts
+    SELECT id, event_type, payload, unique_key
     FROM outbox
     WHERE dispatched_at IS NULL AND attempts < ?
     ORDER BY created_at, rowid
     LIMIT ?
   `);
   const markDispatched = db.prepare(
-    "UPDATE outbox SET dispatched_at = datetime('now'), last_error = NULL WHERE id = ?"
+    "UPDATE outbox SET dispatched_at = datetime('now'), last_error = NULL WHERE id = ? AND dispatched_at IS NULL"
   );
-  const recordFailure = db.prepare('UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?');
+  const recordFailure = db.prepare(`UPDATE outbox SET attempts = attempts + 1, last_error = ?
+    WHERE id = ? AND dispatched_at IS NULL AND attempts < ? RETURNING attempts`);
 
   const dispatched = [];
   const failed = [];
@@ -111,14 +113,20 @@ async function drainOutbox(db, handler, { limit = DEFAULT_LIMIT, maxAttempts = D
         uniqueKey: event.unique_key,
       });
     } catch (err) {
-      const attempts = event.attempts + 1;
+      // Lock contention is an infrastructure failure. Let the drain report
+      // it and retry this event without using another business attempt.
+      if (/^SQLITE_(?:BUSY|LOCKED)(?:_|$)/.test(err?.code)) throw err;
       const message = err && err.message ? err.message : String(err);
-      recordFailure.run(message, event.id);
-      failed.push({ id: event.id, type: event.event_type, attempts, dead: attempts >= maxAttempts, error: message });
+      const row = writeTransaction(db, 'outbox-failure', () => recordFailure.get(message, event.id, maxAttempts));
+      // A concurrent drain may already have settled the event. Preserve its
+      // terminal state while still reporting the handler error to this caller.
+      if (!row) throw err;
+      failed.push({ id: event.id, type: event.event_type, attempts: row.attempts,
+        dead: row.attempts >= maxAttempts, error: message });
       continue;
     }
-    markDispatched.run(event.id);
-    dispatched.push(event.id);
+    const ack = writeTransaction(db, 'outbox-dispatch', () => markDispatched.run(event.id));
+    if (ack.changes) dispatched.push(event.id);
   }
   return { dispatched, failed };
 }

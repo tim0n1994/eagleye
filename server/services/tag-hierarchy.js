@@ -688,7 +688,7 @@ async function buildTagHierarchy(opts = {}) {
     `).run(conceptCounts.uniqueTags, conceptCounts.nodes, conceptCounts.edges, JSON.stringify(conceptCounts), conceptRunId);
   });
 
-  writeTransaction();
+  writeTransaction.immediate();
 
   const counts = {
     domains: db.prepare('SELECT COUNT(*) as cnt FROM knowledge_domains').get().cnt,

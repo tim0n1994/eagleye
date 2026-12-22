@@ -1,5 +1,6 @@
 'use strict';
 const { createHash } = require('node:crypto');
+const { writeTransaction } = require('../db/connection');
 const { classifyPhysicalAi, relevantCandidate } = require('./physical-ai-classifier');
 const { classifyEducation } = require('./education-feed');
 const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
@@ -51,11 +52,30 @@ function flags(row) {
     neuroscience: +(row.source_slug.startsWith('neuroscience-') || /\b(?:neuroscien\w*|brain.computer interface|neuroimaging|neuroprosthe\w*|electroencephalo\w*)\b|脑科学|神经科学|脑机接口|脑成像|脑电/i.test(text)),
   };
 }
+function prepareQueuedItem(row) {
+  const f = features(row);
+  const parsed = Date.parse(row.published_at || '');
+  const inferred = !Number.isFinite(parsed);
+  const time = inferred
+    ? new Date(row.created_at.replace(' ', 'T') + (row.created_at.endsWith('Z') ? '' : 'Z')).toISOString()
+    : new Date(parsed).toISOString();
+  const windowMs = 3 * 86400000;
+  return {
+    id: row.id, queueRowid: row.queue_rowid, f, time,
+    earliest: new Date(Date.parse(time) - windowMs).toISOString(),
+    latest: new Date(Date.parse(time) + windowMs).toISOString(),
+    anchorId: hash('event:' + row.id), tokensJson: JSON.stringify(f.tokens),
+    item: { id: row.id, source_id: row.source_id, ...flags({ ...row, title: f.title, title_zh: '' }),
+      eligible: +validContent(row), time, inferred: +inferred },
+  };
+}
+
+const WRITE_BATCH_SIZE = 25;
 function drainBatch(db, limit = 200) {
-  const rows = db.prepare(`SELECT i.id,i.source_id,i.title,i.title_zh,i.canonical_url,
+  const rows = db.prepare(`SELECT q.rowid AS queue_rowid,i.id,i.source_id,i.title,i.title_zh,i.canonical_url,
     substr(i.original_summary,1,2000) original_summary,substr(i.source_payload,1,12000) source_payload,
     i.duplicate_of,i.published_at,i.created_at,s.slug source_slug,pm.doi,pm.arxiv_id,pm.venue
-    FROM intelligence_queue q JOIN information_items i ON i.id=q.item_id JOIN sources s ON s.id=i.source_id
+    FROM intelligence_queue q CROSS JOIN information_items i ON i.id=q.item_id JOIN sources s ON s.id=i.source_id
     LEFT JOIN paper_metadata pm ON pm.item_id=i.id ORDER BY q.rowid LIMIT ?`).all(limit);
   const candidates = db.prepare(`SELECT e.* FROM intelligence_event_keys k JOIN intelligence_events e ON e.id=k.event_id
     WHERE k.key=? AND e.event_time BETWEEN ? AND ? ORDER BY e.event_time DESC,e.id LIMIT 40`);
@@ -64,51 +84,55 @@ function drainBatch(db, limit = 200) {
   const addKey = db.prepare('INSERT OR IGNORE INTO intelligence_event_keys(key,event_id) VALUES(?,?)');
   const addItem = db.prepare(`INSERT OR REPLACE INTO intelligence_items(item_id,source_id,event_id,match_reason,confidence,physical,education,neuroscience,eligible,content_time,date_inferred)
     VALUES(@id,@source_id,@event_id,@reason,@confidence,@physical,@education,@neuroscience,@eligible,@time,@inferred)`);
-  const remove = db.prepare('DELETE FROM intelligence_queue WHERE item_id=?');
-  db.transaction(() => {
-    for (const row of rows) {
-      const f = features(row);
-      const parsed = Date.parse(row.published_at || '');
-      const time = Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date(row.created_at.replace(' ', 'T') + (row.created_at.endsWith('Z') ? '' : 'Z')).toISOString();
-      let event, reason = 'standalone', confidence = 1;
-      // Identifier matches take priority over lexical title similarity.
-      for (const key of f.strong) {
-        event = exact.get(key);
-        if (event) { reason = key.split(':')[0]; break; }
-      }
-      if (!event && f.blocks.length && validContent(row)) {
-        const min = new Date(Date.parse(time)-3*86400000).toISOString();
-        const max = new Date(Date.parse(time)+3*86400000).toISOString();
-        const seen = new Set();
-        let best = 0;
-        for (const key of f.blocks) {
-          for (const candidate of candidates.all(key,min,max)) {
-            if (seen.has(candidate.id)) continue;
-            seen.add(candidate.id);
-            if (candidate.numbers !== f.numbers) continue;
-            const other = new Set(JSON.parse(candidate.tokens));
-            const overlap = f.tokens.filter(t => other.has(t)).length;
-            const score = overlap/(f.tokens.length+other.size-overlap);
-            if (score >= 0.95 && overlap >= 6 && score > best) {
-              event = candidate; best = score; reason = 'title_similarity'; confidence = score;
-            }
+  const take = db.prepare('DELETE FROM intelligence_queue WHERE item_id=? AND rowid=?');
+  function indexItem({ id, queueRowid, f, time, earliest, latest, anchorId, tokensJson, item }) {
+    // Another writer may have consumed this entry since our read. The
+    // dequeue rolls back together with every index write if anything fails.
+    if (!take.run(id, queueRowid).changes) return 0;
+    let event, reason = 'standalone', confidence = 1;
+    // Identifier matches take priority over lexical title similarity.
+    for (const key of f.strong) {
+      event = exact.get(key);
+      if (event) { reason = key.split(':')[0]; break; }
+    }
+    if (!event && f.blocks.length && item.eligible) {
+      const seen = new Set();
+      let best = 0;
+      for (const key of f.blocks) {
+        for (const candidate of candidates.all(key,earliest,latest)) {
+          if (seen.has(candidate.id)) continue;
+          seen.add(candidate.id);
+          if (candidate.numbers !== f.numbers) continue;
+          const other = new Set(JSON.parse(candidate.tokens));
+          const overlap = f.tokens.filter(t => other.has(t)).length;
+          const score = overlap/(f.tokens.length+other.size-overlap);
+          if (score >= 0.95 && overlap >= 6 && score > best) {
+            event = candidate; best = score; reason = 'title_similarity'; confidence = score;
           }
         }
       }
-      if (!event) {
-        event = { id:hash('event:' + row.id) };
-        addEvent.run(event.id,row.id,f.title,JSON.stringify(f.tokens),f.numbers,time);
-        // Only anchor keys are indexed: no transitive fuzzy chains.
-        for (const key of [...f.strong,...f.blocks]) addKey.run(key,event.id);
-      } else if (reason !== 'title_similarity') {
-        for (const key of f.strong) addKey.run(key,event.id);
-      }
-      addItem.run({ ...row,...flags({...row,title:f.title,title_zh:''}), event_id:event.id,reason,confidence,
-        eligible:+validContent(row),time,inferred:+!Number.isFinite(parsed) });
-      remove.run(row.id);
     }
-  })();
-  return rows.length;
+    if (!event) {
+      event = { id:anchorId };
+      addEvent.run(event.id,id,f.title,tokensJson,f.numbers,time);
+      // Only anchor keys are indexed: no transitive fuzzy chains.
+      for (const key of [...f.strong,...f.blocks]) addKey.run(key,event.id);
+    } else if (reason !== 'title_similarity') {
+      for (const key of f.strong) addKey.run(key,event.id);
+    }
+    addItem.run({ ...item, event_id:event.id, reason, confidence });
+    return 1;
+  }
+  let indexed = 0;
+  for (let offset = 0; offset < rows.length; offset += WRITE_BATCH_SIZE) {
+    const batch = rows.slice(offset, offset + WRITE_BATCH_SIZE).map(prepareQueuedItem);
+    indexed += writeTransaction(db, 'intelligence-index', () => {
+      let count = 0;
+      for (const entry of batch) count += indexItem(entry);
+      return count;
+    });
+  }
+  return indexed;
 }
 function quality(db, { industry, days }) {
   const column = {physical:'physical',education:'education',neuroscience:'neuroscience'}[industry];

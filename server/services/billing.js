@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const { WaffoPancake, verifyWebhook } = require('@waffo/pancake-ts');
+const { isPublishingPreview } = require('../config');
 const { getDB } = require('../db/connection');
 const PLANS = Object.freeze({
   reader: { name: 'Reader', usd: 20, env: 'WAFFO_EAGLEYE_READER_MONTHLY' },
@@ -25,7 +26,6 @@ function db() {
       id TEXT PRIMARY KEY, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
       next_try INTEGER NOT NULL DEFAULT 0, last_error TEXT);`);
     initialized = conn;
-    if (process.env.EAGLEYE_PUBLISHING_PREVIEW !== '1') setImmediate(drainInbox);
   }
   return conn;
 }
@@ -105,7 +105,7 @@ function acceptWebhook(raw,signature) {
 }
 let draining=false;
 async function drainInbox() {
-  if (process.env.EAGLEYE_PUBLISHING_PREVIEW === '1' || !initialized || draining) return;
+  if (isPublishingPreview() || !initialized || draining) return;
   draining=true;
   try {
     const pending=db().prepare('SELECT * FROM billing_inbox WHERE next_try<=? ORDER BY next_try LIMIT 10').all(Date.now());
@@ -115,7 +115,17 @@ async function drainInbox() {
     }
   } finally {draining=false;}
 }
-setInterval(drainInbox,30000).unref();
+let inboxTimer;
+function start() {
+  db();
+  if (isPublishingPreview() || inboxTimer) return;
+  inboxTimer = setInterval(drainInbox, 30000).unref();
+  setImmediate(drainInbox);
+}
+function stop() {
+  clearInterval(inboxTimer);
+  inboxTimer = undefined;
+}
 async function processWebhook(event) {
   const data=event.data || {};
   if (!data.orderId) throw Object.assign(new Error('Order missing'),{status:400});
@@ -173,4 +183,4 @@ function gate(user,path,apiKey=false) {
   if (requiredPlan(path,apiKey)==='analyst' && entitlement.plan!=='analyst') return {error:'Analyst plan required',code:'upgrade_required',requiredPlan:'analyst'};
   return null;
 }
-module.exports={PLANS,db,exempt,status,selectPlan,catalog,checkout,portal,acceptWebhook,gate};
+module.exports={PLANS,db,start,stop,exempt,status,selectPlan,catalog,checkout,portal,acceptWebhook,gate};

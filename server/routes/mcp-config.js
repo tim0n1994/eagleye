@@ -9,19 +9,20 @@ function register(routes) {
 
   routes['/api/settings/mcp'] = async (req, res) => {
     if (requireAdmin(req, res)) return;
-    if (req.method === 'GET') {
-      return sendJSON(res, 200, { status: 'ok', config: getMcpServerConfig() });
-    }
-    if (req.method !== 'PUT') return sendError(res, 405, 'Method not allowed');
-    try {
-      const body = await readBody(req, 2048);
-      if (typeof body.enabled !== 'boolean') {
+    if (!['GET', 'PUT'].includes(req.method)) return sendError(res, 405, 'Method not allowed');
+    let body;
+    if (req.method === 'PUT') {
+      try { body = await readBody(req, 2048); } catch { return sendError(res, 400, 'Invalid JSON'); }
+      if (typeof body?.enabled !== 'boolean') {
         return sendError(res, 400, 'A boolean "enabled" field is required');
       }
-      const config = saveMcpServerConfig({ enabled: body.enabled });
+    }
+    try {
+      const config = body ? saveMcpServerConfig(body) : getMcpServerConfig();
       return sendJSON(res, 200, { status: 'ok', config });
-    } catch {
-      return sendError(res, 400, 'Invalid request body. "enabled" must be a boolean.');
+    } catch (error) {
+      console.warn('[mcp] Configuration unavailable:', error.message);
+      return sendError(res, 503, 'MCP configuration unavailable');
     }
   };
 }

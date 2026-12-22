@@ -7,6 +7,7 @@
  */
 
 const { sendJSON, sendError } = require('./_shared');
+const { isPublishingPreview } = require('../config');
 const publishing = require('../services/publishing');
 const publishingMedia = require('../services/publishing-media');
 const { listStyles } = require('../services/publishing-styles');
@@ -76,7 +77,7 @@ function imageGenerationHelper() {
 function registerSocialRoutes(routes) {
   const social = require('../services/social-publishing');
   const socialRoute = (methods, handler) => route(methods, async (req, res, parsed) => {
-    if (['true','1'].includes(process.env.EAGLEYE_PUBLISHING_PREVIEW)) return sendError(res, 409, '请在正式站点连接发布账号。');
+    if (isPublishingPreview()) return sendError(res, 409, '请在正式站点连接发布账号。');
     if (req.method === 'POST' && req.authViaApiKey) return sendError(res, 403, '请登录 Eagleye 网页后管理发布账号或提交稿件。');
     if (req.method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
       return sendError(res, 415, '请求须使用 JSON。');
@@ -160,7 +161,7 @@ function registerSocialRoutes(routes) {
     if (!['GET', 'HEAD'].includes(req.method)) return methodNotAllowed(res, ['GET', 'HEAD']);
     res.setHeader('Cache-Control', 'no-store, private');
     let asset;
-    if (!['true', '1'].includes(process.env.EAGLEYE_PUBLISHING_PREVIEW)) {
+    if (!isPublishingPreview()) {
       try { asset = social.bufferImage(query); }
       catch { return sendError(res, 503, '图片暂不可用。'); }
     }
@@ -199,7 +200,7 @@ function startIllustratedDraft(req, res, draft, release) {
 
 function requestedRelease(req, input) {
   if (input === undefined) return null;
-  if (req.authViaApiKey || ['true', '1'].includes(process.env.EAGLEYE_PUBLISHING_PREVIEW)) {
+  if (req.authViaApiKey || isPublishingPreview()) {
     throw httpError(403, '请登录正式站点，选择要发布的账号。');
   }
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
@@ -284,6 +285,11 @@ function registerPublishingRoutes(routes) {
     // Old clients still wait for a single HTTP response.
     const draft = await publishing.generateDraft(req.user.id, created.id, { timeoutMs: 88000 });
     return sendJSON(res, 201, { draft });
+  });
+
+  routes['/api/publishing/drafts/rewrite-angle'] = route(['POST'], async (req, res) => {
+    const body = await readJSON(req, 1024);
+    return startIllustratedDraft(req, res, publishing.createAngleRewrite(req.user.id, body));
   });
 
   routes['/api/publishing/drafts/:id/retry'] = route(['POST'], async (req, res, _parsed, params) => {

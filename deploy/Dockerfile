@@ -19,12 +19,12 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN apt-get update \
- && apt-get install -y --no-install-recommends fontconfig fonts-noto-cjk \
+ && apt-get install -y --no-install-recommends fontconfig fonts-noto-cjk util-linux \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /data /app/logs \
  && chown -R node:node /app /data
 USER node
-ENV EAGLEYE_DB_PATH=/data/eagleye.db
+ENV EAGLEYE_DB_PATH=/data/eagleye.db EAGLEYE_HEAVY_LOCK=/data/heavy.lock
 EXPOSE 3019 3020 3021
 # Liveness = any HTTP response from the process (auth errors still prove it serves).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

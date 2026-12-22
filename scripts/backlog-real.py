@@ -15,6 +15,8 @@
     10-17:2,869 / 10-18:503 / 10-19:555 / 10-20:687, 全部为近 4 天行）。
 
 输出: 整行标记 BACKLOG_REAL=<n>, 退出码 0。
+      附加 KG_PENDING 和 KG_WORKLOAD 标记报告活动来源、当前向量后端的图谱积压。
+      缺少查询或数据表时这两个附加标记为 NA。
       库路径优先级: EAGLEYE_BACKLOG_REAL_DB（单测/任务钩子）,
       EAGLEYE_DB_PATH（标准共享配置）, <repo>/eagleye.db。
       生产巡检只做 mode=ro 只读查询。
@@ -55,11 +57,18 @@ def open_ro(path):
 def main():
     con = open_ro(DB_PATH)
     try:
+        con.execute("BEGIN")
         backlog_real = con.execute(SQL).fetchone()[0]
+        try:
+            from kg_workload_report import workload_report
+            report = workload_report(con)
+        except ImportError:  # Older standalone installation.
+            report = "KG_PENDING=NA\nKG_WORKLOAD=NA"
     finally:
         con.close()
     print("BACKLOG_REAL_RUN db=%s caliber=non-dup" % DB_PATH)
     print("BACKLOG_REAL=%d" % backlog_real)
+    print(report)
     return 0
 
 

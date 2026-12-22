@@ -5,7 +5,7 @@
  * Split out of pages.js; render functions are unchanged.
  */
 
-import { $, escapeHtml } from '../utils.js';
+import { $, escapeHtml, loginDestination } from '../utils.js';
 import { getLanguage, t } from '../i18n.js';
 import { API } from '../api.js';
 import { readerError, xt } from '../i18n/reader-extra.js';
@@ -110,7 +110,7 @@ export async function renderLogin(_params) {
       submitButton.textContent = xt('reader.signing_in');
       await API.login(email, password);
       const next = new URLSearchParams(location.search).get('next');
-      window.location.href = next === 'arxiv' ? '/publishing/arxiv' : next === 'publishing' ? '/publishing' : '/';
+      window.location.href = loginDestination(next);
     } catch (err) {
       errEl.textContent = readerError(err.message);
     } finally {

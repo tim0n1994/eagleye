@@ -5,8 +5,7 @@
  * register(routes) and owns its own requires. This file only composes them, so
  * adding a domain means adding a module and one line here.
  *
- * server.js imports sendJSON/sendError from here as well, since it answers a
- * few non-/api paths (feeds, sitemap, static) with the same envelope.
+ * The HTTP router compiles the registered templates once at startup.
  */
 
 const { sendJSON, sendError } = require('./_shared');

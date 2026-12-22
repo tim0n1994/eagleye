@@ -149,9 +149,11 @@ describe('R3.0 — migration adds information_items.duplicate_of (soft dup marke
     const dupFile = findDuplicateOfMigration();
     if (dupFile) expect(FILES).toContain(dupFile);
 
-    // legacy 库 = duplicate_of 迁移之前的全部迁移（当前 RED 树上 = 全部 40 条）
+    // legacy 库 = duplicate_of 迁移之前的全部迁移（RED 树上 dupFile 为 null → 全部）。
+    // 之后的迁移（070/073 的索引）依赖 duplicate_of 列，必须随 runMigrations 在
+    // dupFile 之后应用，不能提前到 legacy 库里。
     db.exec(MIGRATIONS_TABLE_DDL);
-    for (const file of FILES.filter(f => f !== dupFile)) {
+    for (const file of dupFile ? FILES.slice(0, FILES.indexOf(dupFile)) : FILES) {
       migrations.applyMigration(db, file, fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
     }
 

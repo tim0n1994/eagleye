@@ -34,6 +34,7 @@ describe('durable daily scheduling', () => {
         }; }
         if (id === './jobs') return { runJob, getJob, findCompensationJob, JOB_TYPES: { FULL_PIPELINE: 'full-pipeline', RESCORE_ALL: 'rescore-all' } };
         if (id === '../services/runtime-switches') return { getSwitches: () => testSwitches || { collect: true, enrich: true, digest: true } };
+        if (id === './date-contract') return require('../date-contract'); // pure digest-date helpers
         throw new Error(`Unexpected dependency: ${id}`);
       };
       subject._compile(fs.readFileSync(filename, 'utf8'), filename);

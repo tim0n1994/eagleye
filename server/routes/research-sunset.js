@@ -18,11 +18,10 @@ function gone(req, res) {
 }
 
 function registerResearchSunsetRoutes(routes) {
-  // Exact-match keys (server.js routeMap dispatch).
+  // Exact-match keys.
   routes['/api/research'] = gone;
   routes['/api/reports'] = gone;
-  // Param-route keys (server.js paramRoutes dispatch; patterns must stay
-  // ahead of the /api/topics/(.+) and /api/items/(.+) catch-alls).
+  // The HTTP router matches these before the shorter topic/item catch-alls.
   routes['/api/research/:id'] = gone;
   routes['/api/items/:id/research'] = gone;
   routes['/api/items/:id/research/chat'] = gone;

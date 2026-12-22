@@ -16,9 +16,11 @@ function applyMigration(db, file, sql) {
   try {
     if (changesForeignKeys) db.pragma('foreign_keys = OFF');
     db.transaction(() => {
+      // Another process may have migrated while we waited for the write lock.
+      if (db.prepare(`SELECT 1 FROM ${MIGRATIONS_TABLE} WHERE name = ?`).get(file)) return;
       db.exec(sql);
       db.prepare(`INSERT INTO ${MIGRATIONS_TABLE} (name) VALUES (?)`).run(file);
-    })();
+    }).immediate();
   } finally {
     if (changesForeignKeys) db.pragma(`foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`);
   }

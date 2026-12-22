@@ -2,6 +2,11 @@ const path = require('path');
 
 const DEFAULT_APP_PORT = 3019;
 
+function isPublishingPreview() {
+  const value = process.env.EAGLEYE_PUBLISHING_PREVIEW;
+  return value === '1' || value === 'true';
+}
+
 function getDBPath() {
   const configured = process.env.EAGLEYE_DB_PATH?.trim();
   return configured ? path.resolve(configured) : path.resolve(__dirname, '..', 'eagleye.db');
@@ -16,4 +21,5 @@ module.exports = {
   DEFAULT_APP_PORT,
   parsePort,
   getDBPath,
+  isPublishingPreview,
 };

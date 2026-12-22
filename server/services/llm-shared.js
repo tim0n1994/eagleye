@@ -216,7 +216,8 @@ function throwIfAborted(signal) {
 
 function taskContext(options = {}, jobs = null) {
   const signal = options.signal || jobs?.getJobSignal?.(options.jobId);
-  const isCancelled = () => !!(signal?.aborted || (jobs && jobs.isJobCancelled(options.jobId)));
+  const stopped = jobs?.isJobExecutionStopped ?? jobs?.isJobCancelled;
+  const isCancelled = () => !!(signal?.aborted || stopped?.(options.jobId));
   return { ...options, signal, isCancelled, check: () => {
     if (isCancelled()) throwIfAborted({ aborted: true });
   } };

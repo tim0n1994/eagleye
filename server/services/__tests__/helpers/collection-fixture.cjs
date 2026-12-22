@@ -9,7 +9,10 @@ function collectionControlFor(db) {
   const localRequire = Module.createRequire(filename);
   const subject = new Module(filename, module);
   subject.filename = filename;
-  subject.require = id => id === '../db/connection' ? { getDB: () => db } : localRequire(id);
+  // Admission records its scheduler checkpoint through the shared write
+  // wrapper, so the fixture keeps the real wrapper bound to the test DB.
+  const connection = { getDB: () => db, writeTransaction: localRequire('../db/connection').writeTransaction };
+  subject.require = id => id === '../db/connection' ? connection : localRequire(id);
   subject._compile(fs.readFileSync(filename, 'utf8'), filename);
   return subject.exports;
 }

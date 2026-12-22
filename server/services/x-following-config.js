@@ -136,9 +136,31 @@ function writeBlocklist(handles) {
 
 /** Check if an author string ('@username') is in the blocklist. */
 function isBlocked(author, blocklist) {
-  if (!author || !blocklist || blocklist.size === 0) return false;
-  const handle = cleanHandle(author).toLowerCase();
-  return handle ? blocklist.has(handle) : false;
+  if (!blocklist?.size || typeof author !== 'string' || !/^@?[A-Za-z0-9_]+$/.test(author)) return false;
+  return blocklist.has(author.replace(/^@/, '').toLowerCase());
+}
+
+// X rows use @handle today. Match historical bare handles as well.
+const BLOCKED_X_ITEM_IDS = `
+  SELECT i.id FROM information_items i JOIN sources s ON s.id = i.source_id
+  WHERE s.slug = 'x-following' AND i.author COLLATE NOCASE IN (SELECT value FROM json_each(?))
+`;
+
+function storedAuthorsJson(blocklist) {
+  return JSON.stringify([...blocklist].flatMap(handle => [handle, `@${handle}`]));
+}
+
+function purgeBlockedSignalScores(db, blocklist) {
+  return db.prepare(`DELETE FROM signal_scores WHERE item_id IN (${BLOCKED_X_ITEM_IDS})`)
+    .run(storedAuthorsJson(blocklist)).changes;
+}
+
+function blockedSignalItemIds(db, itemIds) {
+  const blocklist = readBlocklist();
+  if (!blocklist.size) return new Set();
+  const rows = db.prepare(`${BLOCKED_X_ITEM_IDS} AND i.id IN (SELECT value FROM json_each(?))`)
+    .all(storedAuthorsJson(blocklist), JSON.stringify(itemIds));
+  return new Set(rows.map(row => row.id));
 }
 
 module.exports = {
@@ -156,4 +178,6 @@ module.exports = {
   getBlocklistArray,
   writeBlocklist,
   isBlocked,
+  purgeBlockedSignalScores,
+  blockedSignalItemIds,
 };

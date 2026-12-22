@@ -1,0 +1,119 @@
+[
+  {
+    "id": "Y",
+    "fr": "已完成的执行可在任务记录中看到真实结果",
+    "dp": "终态提交、遇锁暂存与按租约重放",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "jobs.js 原 runClaimedJob 的成功写入异常进入业务失败分支",
+    "evidence": "server/services/jobs.js publishOutcome、completeJob 及 job-outcomes.js replay",
+    "depends": {
+      "W": {
+        "effect": "锁持有时间跨过等待预算会推迟终态落库，文件型数据库可在磁盘可写时暂存",
+        "evidence": "server/db/connection.js、jobs.js commitJobOutcome",
+        "policy": "permitted"
+      },
+      "L": {
+        "effect": "租约被收回后，旧执行结果不得覆盖新结果",
+        "evidence": "server/services/jobs.js commitJobOutcome",
+        "policy": "required"
+      }
+    }
+  },
+  {
+    "id": "M",
+    "fr": "日报模型已成功时保存失败不增加模型请求",
+    "dp": "只为模型请求和输出校验重试",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "llm-digest.js 原循环包含 INSERT OR REPLACE",
+    "evidence": "server/services/llm-digest.js generateDailyDigest",
+    "depends": {}
+  },
+  {
+    "id": "W",
+    "fr": "业务写入在同一等待预算内尝试取得写锁",
+    "dp": "Node 和 Python 写连接的 busy_timeout",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "连接、情报 worker 和 Python 原先分别设定等待时间",
+    "evidence": "server/db/connection.js openWriter、kg-worker/eagleye_kg/db.py connect",
+    "depends": {}
+  },
+  {
+    "id": "L",
+    "fr": "单例任务由一个有效租约的执行者发布进度及终态",
+    "dp": "事务内检查与认领、续租和代次校验",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "jobs.js 原先分开查重、创建、认领，进度更新未核对代次",
+    "evidence": "server/services/jobs.js admitJob、renewJobLease、saveProgress、commitJobOutcome",
+    "depends": {}
+  },
+  {
+    "id": "G",
+    "fr": "Linux 任务入口的图谱批量发布互斥",
+    "dp": "同一锁文件及继承的文件描述符",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "原 kg-drainer.js 独占锁只覆盖增量分支",
+    "evidence": "server/services/graph-lock.js、kg-worker.js、kg-drainer.js、topic-graph.js",
+    "depends": {}
+  },
+  {
+    "id": "B",
+    "fr": "当日候选每批读取的 ID 数有上限",
+    "dp": "按分数和 ID 续读的页长",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "llm-digest.js 原 pluck().all(date) 一次取回全天 ID",
+    "evidence": "server/services/llm-digest.js rankedPageReader、073_digest_rank.sql",
+    "depends": {}
+  },
+  {
+    "id": "S",
+    "fr": "稳定输入下按排名补足合格日报材料或读到当日末尾",
+    "dp": "入选判断和名额上限",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "llm-digest.js 原 selectDigestItems 已按合格条目停止",
+    "evidence": "server/services/llm-digest.js selectDigestItems、content-sufficiency.js",
+    "depends": {}
+  },
+  {
+    "id": "H",
+    "fr": "历史覆盖保留所有来源、重复行与任意模型",
+    "dp": "按源统计各类产物是否存在",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "server/routes/graph.js 原 coverageBySource 和 cli.py 原 cmd_status",
+    "evidence": "kg-worker/eagleye_kg/sql/kg-coverage.sql",
+    "depends": {}
+  },
+  {
+    "id": "F",
+    "fr": "定时触发和追赶档位反映本轮积压和负载",
+    "dp": "触发阈值、分项阈值和负载规则",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "原 defaultCountBacklog 固定 hash，选档只检查特征和主题",
+    "evidence": "scripts/kg-drain.js main、server/services/kg-drainer.js runKGDrain",
+    "depends": {
+      "Q": {
+        "effect": "后端或缺项改变并集与分项，可使触发和追赶越过阈值",
+        "evidence": "scripts/kg-drain.js defaultWorkload、kg-drainer.js readBacklogs",
+        "policy": "required"
+      }
+    }
+  },
+  {
+    "id": "Q",
+    "fr": "按当前后端报告活跃来源非重复条目的产物缺项并集",
+    "dp": "共享产物谓词、后端选择和按源汇总",
+    "state": "wired",
+    "fr_basis": "inferred",
+    "fr_source": "原 API 无积压字段，各处单独查询，未有共享控制",
+    "evidence": "kg-worker/eagleye_kg/sql/kg-workload.sql、workload.py、server/services/kg-metrics.js",
+    "depends": {}
+  }
+]

@@ -183,18 +183,19 @@ describe('LLM business output contracts with isolated SQLite', () => {
     expect(db.prepare('SELECT COUNT(*) c FROM information_items WHERE enrichment_attempts = 0').get().c).toBe(2);
   });
 
-  it('supplies real item IDs to digest generation and persists its actual endpoint metadata', async () => {
+  it('resolves digest references to real item IDs and persists actual endpoint metadata', async () => {
     addItem('source-item');
     const digest = loadService('llm-digest', mocks);
     provider.callWithMetadata.mockImplementation(async (prompt, options) => {
-      expect(prompt).toContain('item_id=source-item'); expect(options.task).toBe('digest');
+      expect(prompt).toContain('item_id=1'); expect(options.task).toBe('digest');
       return response({ headline: '今日发布', executive_summary: '发布信息待复核。',
-        top_signals: [{ title: '发布', reason: '有新信息', item_ids: ['source-item'] }],
+        top_signals: [{ title: '发布', reason: '有新信息', item_ids: ['1'] }],
         emerging_topics: [], repo_watch: [], paper_watch: [], product_watch: [], risk_watch: [] }, 'digest');
     });
     expect(await digest.generateDailyDigest('20260909')).toMatchObject({ headline: '今日发布' });
     const saved = db.prepare('SELECT * FROM daily_digests').get();
     expect(saved.model_name).toBe('actual-digest');
+    expect(JSON.parse(saved.top_signals)[0].item_ids).toEqual(['source-item']);
     expect(JSON.parse(saved.llm_metadata).endpoint_id).toBe('lane-digest');
   });
 
@@ -488,7 +489,7 @@ describe('LLM business output contracts with isolated SQLite', () => {
     expect(await started.promise).toBe(job.signal);
     job.cancel();
     late.resolve(response({ headline: 'late', executive_summary: 'late valid output',
-      top_signals: [{ title: 'signal', reason: 'reason', item_ids: ['a'] }], emerging_topics: [],
+      top_signals: [{ title: 'signal', reason: 'reason', item_ids: ['1'] }], emerging_topics: [],
       repo_watch: [], paper_watch: [], product_watch: [], risk_watch: [] }));
     expect(await running).toEqual({ cancelled: true });
     expect(provider.callWithMetadata).toHaveBeenCalledTimes(1);

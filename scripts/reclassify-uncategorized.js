@@ -12,9 +12,9 @@
 'use strict';
 require('dotenv').config();
 
-const path = require('path');
-const Database = require('better-sqlite3');
-const db = new Database(path.join(__dirname, '..', 'eagleye.db'));
+const { getDBPath } = require('../server/config');
+const { openWriter } = require('../server/db/connection');
+const db = openWriter(getDBPath());
 
 const NOISE_TAG_RE = /体育|足球|篮球|电竞|游戏|使命召唤|赛事|社交媒体|非技术|无关内容|娱乐|明星|政治|军事|战争|情绪|搞笑|美食|旅游|时尚|宠物|健身|音乐|影视|彩票|赌博|黑色幽默|网络热梗|日常观察|个人生活|网红|段子/i;
 const LOW_SIGNAL_TAG_RE = /信息缺失|信息不足|待核实|数据缺失|数据不完整|内容空白|内容缺失|无法分类|抓取失败|X平台|待确认|无实质内容/i;

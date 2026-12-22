@@ -194,6 +194,7 @@ function fetchOnce(targetUrl, options, signal, redirects = 0) {
         'User-Agent': 'EagleyeBot/1.0',
         'Accept': 'application/json, application/xml, text/xml, */*',
         'Connection': 'keep-alive',
+        ...(options.gzip ? { 'Accept-Encoding': 'gzip' } : {}),
         ...options.headers,
       },
     };
@@ -216,11 +217,8 @@ function fetchOnce(targetUrl, options, signal, redirects = 0) {
         resolve(fetchOnce(next.href, { ...options, headers }, signal, redirects + 1));
         return;
       }
-      const chunks = [];
-      proxyRes.on('error', reject);
-      proxyRes.on('data', c => chunks.push(c));
-      proxyRes.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf-8');
+      const finish = buffer => {
+        const body = buffer.toString('utf-8');
         if (proxyRes.statusCode >= 200 && proxyRes.statusCode < 300) {
           resolve(body);
         } else {
@@ -230,6 +228,18 @@ function fetchOnce(targetUrl, options, signal, redirects = 0) {
           const err = new Error(`Upstream ${proxyRes.statusCode}: ${body.slice(0, 200)}`);
           err.upstreamStatus = proxyRes.statusCode;
           reject(err);
+        }
+      };
+      const chunks = [];
+      proxyRes.on('error', reject);
+      proxyRes.on('data', c => chunks.push(c));
+      proxyRes.on('end', () => {
+        const buffer = Buffer.concat(chunks);
+        if (options.gzip && proxyRes.headers['content-encoding']?.toLowerCase() === 'gzip') {
+          require('node:zlib').gunzip(buffer, { maxOutputLength: 4 * 1024 * 1024 },
+            (err, decoded) => err ? reject(err) : finish(decoded));
+        } else {
+          finish(buffer);
         }
       });
     });
@@ -247,6 +257,7 @@ function fetchOnce(targetUrl, options, signal, redirects = 0) {
 /**
  * fetchURL(url, options)
  *   options.timeoutMs / headers / signal — as before.
+ *   options.gzip — request gzip and decode up to 4 MiB of compressed responses.
  *   options.sleep(ms, { signal })        — injectable backoff timer (tests never wait).
  *   options.stats                        — counter channel: stats.retries accumulates
  *                                          across calls sharing one stats object and is

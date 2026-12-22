@@ -21,9 +21,12 @@
  *      path SUCCEEDS IMMEDIATELY — release must drop the lock now, not
  *      when a sleep-H holder eventually expires.
  *
- * Mechanism under test: holder chain `flock -w W <path> sh -c 'echo
- * locked; timeout H cat'` with stdin piped; release() = stdin.end() →
- * cat EOF → chain exit → lock FD closes. Linux-only (flock/sh/timeout).
+ * Mechanism under test: services/graph-lock.js acquireGraphLock() spawns
+ * `flock -E 75 -w W 3` on a descriptor this process keeps open, so the lock
+ * belongs to the open file description and survives in the child; release()
+ * closes that descriptor and the lock drops at once. A busy lock answers
+ * exit 75, which the drainer reports as { skipped: 'lock-busy' }.
+ * Linux-only (flock).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,6 +44,8 @@ function compileDrainer() {
   const subject = new Module(DRAINER_PATH, module);
   subject.filename = DRAINER_PATH;
   subject.require = id => {
+    // The real default lock wiring is the mechanism under test here.
+    if (id === './graph-lock') return require('../graph-lock');
     if (id.startsWith('.')) return {};
     return require(id);
   };

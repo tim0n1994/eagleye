@@ -17,7 +17,8 @@ describe('authentication expiry contracts', () => {
     const filename = path.resolve(__dirname, '../auth.js');
     const subject = new Module(filename, module);
     subject.filename = filename;
-    subject.require = id => id === '../db/connection' ? { getDB: () => db } : require(id);
+    const localRequire = Module.createRequire(filename);
+    subject.require = id => id === '../db/connection' ? { getDB: () => db } : localRequire(id);
     subject._compile(fs.readFileSync(filename, 'utf8'), filename);
     auth = subject.exports;
   });

@@ -81,11 +81,16 @@ function staggerMs(slug, hours) {
   return (parseInt(digest.slice(0, 2), 16) % 20) * 60000;
 }
 function recordCollection(slug, data) {
-  const db = require('../db/connection').getDB();
+  const { getDB, writeTransaction } = require('../db/connection');
+  const db = getDB();
   if (!db) return;
+  return writeTransaction(db, 'collection.state', () => updateCollectionState(db, slug, data));
+}
+function updateCollectionState(db, slug, data) {
   const source = db.prepare('SELECT * FROM sources WHERE slug = ?').get(slug);
   if (!source) return;
   const previous = db.prepare('SELECT * FROM source_collection_state WHERE slug = ?').get(slug);
+  const cancelled = data.cancelled === true;
   const incomplete = Boolean(data.error || data.failed > 0);
   const failures = incomplete ? (previous?.failures || 0) + 1 : 0;
   let hours = incomplete ? recoveryHours(intervalHours(source), failures) : data.partial ? 1 / 12 : intervalHours(source);
@@ -95,7 +100,7 @@ function recordCollection(slug, data) {
   }
   const now = new Date().toISOString();
   const stagger = incomplete ? 0 : staggerMs(slug, hours);
-  const outcome = data.error ? 'failed' : data.partial ? 'partial' : data.notModified ? 'not_modified' : data.inserted > 0 ? 'stored' : data.fetched > 0 ? 'unchanged' : 'empty';
+  const outcome = cancelled ? 'cancelled' : data.error ? 'failed' : data.partial ? 'partial' : data.notModified ? 'not_modified' : data.inserted > 0 ? 'stored' : data.fetched > 0 ? 'unchanged' : 'empty';
   db.prepare(`INSERT INTO source_collection_state
     (slug, last_attempt_at, last_request_success_at, last_parse_success_at, last_commit_at, next_due_at,
      outcome, fetched, inserted, duplicates, skipped, failures, error_class)
@@ -107,10 +112,12 @@ function recordCollection(slug, data) {
       outcome=excluded.outcome,fetched=excluded.fetched,inserted=excluded.inserted,
       duplicates=excluded.duplicates,skipped=excluded.skipped,failures=excluded.failures,error_class=excluded.error_class`)
     .run({ slug, now, request: data.requestSucceeded ? now : null,
-      parsed: data.parsed ? now : null, committed: data.error || data.partial ? null : now,
-      due: new Date(Date.now() + hours * 3600000 + stagger).toISOString(), outcome,
+      parsed: data.parsed ? now : null, committed: cancelled || data.error || data.partial ? null : now,
+      due: cancelled ? (previous?.next_due_at || now) : new Date(Date.now() + hours * 3600000 + stagger).toISOString(), outcome,
       fetched: data.fetched || 0, inserted: data.inserted || 0, duplicates: data.duplicates || 0,
-      skipped: data.skipped || 0, failures, error: data.error || (data.failed > 0 ? 'partial' : null) });
+      skipped: data.skipped || 0, failures: cancelled ? (previous?.failures || 0) : failures,
+      error: cancelled ? (previous?.error_class || null) : (data.error || (data.failed > 0 ? 'partial' : null)) });
+  if (cancelled) return;
   if (!data.error && data.failed > 0) {
     db.prepare("UPDATE sources SET last_error_class = 'partial', health_status = 'stale' WHERE slug = ?").run(slug);
   } else if (!data.error && data.requestSucceeded && data.parsed) {

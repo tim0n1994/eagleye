@@ -18,7 +18,7 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGES_PER_DRAFT = 12;
 
 async function publishingImageRequest(path, options = {}) {
-  const { body, timeout = IMAGE_TIMEOUT_MS, signal, ...rest } = options;
+  const { timeout = IMAGE_TIMEOUT_MS, signal, ...rest } = options;
   const controller = new AbortController();
   let timedOut = false;
   const abort = () => controller.abort();
@@ -26,18 +26,7 @@ async function publishingImageRequest(path, options = {}) {
   if (signal?.aborted) controller.abort();
   else signal?.addEventListener('abort', abort, { once: true });
   try {
-    const response = await fetch(`/api/publishing${path}`, {
-      credentials: 'same-origin',
-      ...rest,
-      headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...rest.headers },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: controller.signal,
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(data.error || data.message || words(`请求失败（${response.status}）`, `Request failed (${response.status})`));
-    }
-    return data;
+    return await request(path, { ...rest, signal: controller.signal });
   } catch (error) {
     if (timedOut && error.name === 'AbortError') throw new Error(words('请求超时，请稍后重试。', 'The request timed out. Please try again.'), { cause: error });
     throw error;
@@ -100,6 +89,42 @@ function field(label, key, value, max, rows = 0) {
 
 function sourcesText(draft) {
   return (draft.sources || []).map((source, index) => `[${index + 1}] ${source.title}\n${sourceUrl(source.url)}`).join('\n\n');
+}
+
+function renderNoaxAngles(draft, previousPanel) {
+  const selection = draft.style_trace?.angle_selection;
+  if (draft.style_trace?.id !== 'noax' || !Array.isArray(selection?.angles) || selection.angles.length !== 3 ||
+      selection.angles.some(angle => typeof angle?.thesis !== 'string' || !angle.thesis.trim())) return '';
+  const { angles, selected, active = selected, reason, original_draft_id: originalId } = selection;
+  if (![selected, active].every(index => Number.isInteger(index) && index >= 1 && index <= angles.length)) return '';
+  const open = previousPanel?.dataset.draftId !== draft.id || previousPanel.open;
+  const explanation = typeof reason === 'string' && reason.trim() ? reason.trim()
+    : words('这份草稿没有记录推荐理由。', 'No recommendation reason was saved for this draft.');
+  const rows = angles.map((angle, offset) => {
+    const index = offset + 1;
+    const preferred = index === selected;
+    const current = index === active;
+    const badges = [];
+    if (preferred) badges.push(words('AI 首选', 'AI pick'));
+    if (current) badges.push(words('当前稿', 'Current draft'));
+    return `<li class="pub-angle-row${current ? ' is-current' : ''}">
+      <span class="pub-angle-index" aria-hidden="true">${String(index).padStart(2, '0')}</span>
+      <strong class="pub-angle-thesis">${h(angle.thesis)}</strong>
+      <div class="pub-angle-controls">
+        ${badges.length ? `<span class="pub-angle-badge">${current ? '✓ ' : ''}${badges.join(' · ')}</span>` : ''}
+        ${current ? '' : `<button type="button" data-action="rewrite-angle" data-angle-index="${index}" aria-label="${a(words(`用角度 ${index} 重写`, `Rewrite with angle ${index}`))}">${words('用这个角度重写', 'Rewrite with this angle')}</button>`}
+      </div>
+      ${preferred ? `<p class="pub-angle-reason"><strong>${words('AI 选它的理由', 'Why AI chose it')}</strong> ${h(explanation)}</p>` : ''}
+    </li>`;
+  }).join('');
+  return `<details class="pub-angles" data-draft-id="${a(draft.id)}"${open ? ' open' : ''}>
+    <summary><strong>${words('NoaX 切入点', 'NoaX angles')}</strong><small>${words('3 个角度', '3 angles')}</small><span aria-hidden="true" class="pub-angle-disclosure"><span>${words('收起', 'Collapse')}</span><span>${words('展开', 'Expand')}</span></span></summary>
+    <ol>${rows}</ol>
+    <div class="pub-angle-footer"><span>${words('重写会另存一份草稿，保留原稿和手动修改。', 'Rewriting creates a new draft and keeps your original edits.')}</span>
+      ${originalId && originalId !== draft.id ? `<button type="button" data-open-draft="${a(originalId)}">${words('回到原稿', 'Back to original')}</button>` : ''}
+      <p data-angle-status role="status"></p>
+    </div>
+  </details>`;
 }
 
 export async function renderPublishing() {
@@ -168,13 +193,14 @@ export async function renderPublishing() {
     updateStatus();
   }
 
-  async function saveDraft(target = entry) {
+  async function saveDraft(target = entry, { checkRevision = false } = {}) {
     if (!target || target.draft.status !== 'ready') throw new Error(words('请先生成一篇可编辑草稿。', 'Generate an editable draft first.'));
     if (target.saving) await target.saving;
     if (!target.dirty) return target.draft;
     const revision = target.revision;
     const stage = target.draft.generation_stage;
     const payload = clone({ title: target.draft.wechat.title, wechat: target.draft.wechat, xiaohongshu: target.draft.xiaohongshu, theme: target.draft.theme, if_generation_stage: stage || '' });
+    if (checkRevision) payload.if_revision = target.draft.updated_at;
     target.saving = request(`/drafts/${encodeURIComponent(target.draft.id)}`, { method: 'PUT', body: payload }).then(data => {
       if (target.revision === revision) {
         target.draft = data.draft;
@@ -204,6 +230,9 @@ export async function renderPublishing() {
       button.disabled = imageBusy || (button.dataset.action === 'generate-image' && !imageConfig.available);
     }
     const pending = session.generating || entry?.draft.status === 'generating' || list.some(draft => draft.status === 'generating');
+    for (const button of container.querySelectorAll('[data-action="rewrite-angle"]')) {
+      button.disabled = pending || imageBusy || !!retryTarget;
+    }
     const retry = $('[data-action="retry"]');
     if (retry) retry.disabled = pending || imageBusy || !!retryTarget;
     const generate = $('[data-action="generate"]');
@@ -393,6 +422,7 @@ export async function renderPublishing() {
     const needsArticleImage = !draft.wechat.images.some(ref => hasImage(ref.image_id));
     const needsCardImage = !draft.xiaohongshu.cards.some(card => hasImage(card.image_id));
     target.innerHTML = `<div class="pub-draft-heading"><div><span class="pub-kicker">${words('你的草稿', 'Your draft')}</span><h2>${h(draft.wechat.title)}</h2></div><span data-pub-save-state role="status"></span></div>
+      ${renderNoaxAngles(draft, target.querySelector('.pub-angles'))}
       ${imageFailed ? statusPanel : ''}
       ${draft.warnings?.length ? `<details class="pub-warnings"><summary>${words('有几处需要你对照来源确认', 'A few source details need your review')} (${draft.warnings.length})</summary><ul>${draft.warnings.map(value => `<li>${h(value)}</li>`).join('')}</ul></details>` : ''}
       <div class="pub-actions"><button type="button" data-action="save-draft">${words('保存修改', 'Save changes')}</button><button type="button" data-action="preview">${words('保存并预览', 'Save & preview')}</button><button type="button" data-action="social-publish">${words('发布当前稿件', 'Publish this draft')}</button><button type="button" class="pub-primary" data-export="publishing-zip" ${needsArticleImage || needsCardImage ? 'disabled' : ''}>${words('下载两平台图文包', 'Download both platform bundles')}</button><label class="pub-theme">${words('图卡配色', 'Card palette')} <select data-draft-theme>${[['paper', '纸色', 'Paper'], ['ink', '墨色', 'Ink'], ['mint', '薄荷', 'Mint']].map(([value, zh, en]) => `<option value="${value}" ${draft.theme === value ? 'selected' : ''}>${words(zh, en)}</option>`).join('')}</select></label></div>
@@ -702,6 +732,38 @@ export async function renderPublishing() {
     }
   }
 
+  async function rewriteAngle(angleIndex) {
+    if (!entry || session.generating || retryTarget || imageBusy) return;
+    const target = entry;
+    const version = ++viewVersion;
+    const editor = $('[data-pub-current]');
+    const caption = words('正在用所选角度创建新草稿…', 'Creating a new draft with your angle…');
+    const status = editor.querySelector('[data-angle-status]');
+    status.textContent = caption;
+    status.classList.remove('pub-error');
+    message(caption);
+    session.generating = true;
+    session.generationError = '';
+    editor.inert = true;
+    updateStatus();
+    try {
+      const saved = await saveDraft(target, { checkRevision: true });
+      const response = await request('/drafts/rewrite-angle', { method: 'POST', body: {
+        draft_id: saved.id, angle_index: angleIndex, revision: saved.updated_at,
+      } });
+      acceptGeneration(response.draft, version);
+    } catch (error) {
+      session.generationError = error.message;
+      const notice = active && entry === target && editor.querySelector('[data-angle-status]');
+      if (notice) { notice.textContent = error.message; notice.classList.add('pub-error'); }
+      throw error;
+    } finally {
+      session.generating = false;
+      editor.inert = false;
+      updateStatus();
+    }
+  }
+
   async function approveSample() {
     const saved = await saveDraft();
     const sample = `${saved.wechat.title}\n\n${saved.wechat.markdown}`;
@@ -752,6 +814,7 @@ export async function renderPublishing() {
       changed(); renderCurrent(); return;
     }
     if (action === 'generate') return generate();
+    if (action === 'rewrite-angle') return rewriteAngle(Number(button.dataset.angleIndex));
     if (action === 'generate-release') return openSocial({ generate, sourceCount: publishing.state.workspace.selected_ids.length, stylePreset: session.voice.style_preset });
     if (action === 'social-publish') {
       const draft = await saveDraft();

@@ -4,7 +4,7 @@
  * All connectors must implement fetch(date) and optionally normalize(raw).
  */
 
-const { getDB } = require('../db/connection');
+const { getDB, writeTransaction = (db, _label, work) => db.transaction(work).immediate() } = require('../db/connection');
 const { generateId, contentHash } = require('../services/utils');
 const { parsePublishedDate, normalizeDigestDate, todayDigestDate } = require('../services/date-contract');
 
@@ -100,6 +100,10 @@ class BaseConnector {
     if (!db) return '';
     const row = db.prepare('SELECT id FROM sources WHERE slug = ?').get(this.slug);
     return row ? row.id : '';
+  }
+
+  filterItemsForSave(items) {
+    return items;
   }
 
   /**
@@ -221,17 +225,15 @@ class BaseConnector {
       } catch { /* best-effort bookkeeping */ }
     };
 
-    if (items.length === 0) {
-      // 定案3：抓取成功但 0 个条目 —— 真正的空轮。
+    const filtered = items.length ? this.filterItemsForSave(items) : items;
+    details.skipped = items.length - filtered.length;
+    if (details.skipped) {
+      console.log(`  ⏭ ${this.slug}: filtered ${details.skipped} item(s) before saving`);
+    }
+    if (!filtered.length) {
       writeRoundBookkeeping('empty', resolveSourceId());
       return result();
     }
-
-    // Filter out blocked authors (e.g. noisy X accounts that post off-topic
-    // social/political content). The blocklist check is a no-op for sources
-    // whose items have no `author` field.
-    const { readBlocklist, isBlocked } = require('../services/x-following-config');
-    const blocklist = readBlocklist();
     // R0-07 transactional outbox: pending side-effect events (e.g. search
     // indexing) commit in the SAME transaction as the item rows they
     // describe. An item only counts as "persisted, pending delivery" when
@@ -239,20 +241,6 @@ class BaseConnector {
     // transaction; drainOutbox() delivers at-least-once later and consumers
     // dedup redelivery by unique_key (plan §7.4 checkpoint semantics).
     const { registerEvent } = require('../services/outbox');
-    let filtered = items;
-    if (blocklist.size > 0) {
-      filtered = items.filter(it => !isBlocked(it.author, blocklist));
-      details.skipped = items.length - filtered.length;
-      if (filtered.length < items.length) {
-        console.log(`  🚫 Filtered ${items.length - filtered.length} blocked-author item(s)`);
-      }
-      if (filtered.length === 0) {
-        // 全部条目被 blocklist 滤掉：无任何产出/重复证据，按定案3空轮处理
-        //（与 d4a8e9b 行为一致：+1）。
-        writeRoundBookkeeping('empty', resolveSourceId());
-        return result();
-      }
-    }
 
     for (const item of filtered) {
       if (item.published_parse_status === undefined) {
@@ -379,7 +367,7 @@ class BaseConnector {
     `);
     const setDupGroup = db.prepare(`UPDATE information_items SET duplicate_group_id = ? WHERE id = ?`);
 
-    const tx = db.transaction(() => {
+    const persist = () => {
       for (const item of filtered) {
         if (!item.canonical_url) { details.skipped++; continue; }
         if (findByProviderIdentity?.(item)) {
@@ -444,10 +432,10 @@ class BaseConnector {
         hasOutput ? 'new-content' : (details.duplicates > 0 ? 'dup-only' : 'empty'),
         roundSourceId,
       );
-    });
+    };
 
     try {
-      tx.immediate();
+      writeTransaction(db, 'collection.items', persist);
     } catch (err) {
       console.error(`Error saving items for ${this.slug}:`, err.message);
       saved.length = 0;

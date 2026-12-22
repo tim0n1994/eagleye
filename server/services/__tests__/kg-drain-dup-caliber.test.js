@@ -49,15 +49,18 @@ const DRAINER_PATH = path.resolve(import.meta.dirname, '../kg-drainer.js');
 const FIRE_SCRIPT_PATH = path.resolve(import.meta.dirname, '../../../scripts/kg-drain.js');
 
 /**
- * 编译被测模块。相对依赖里只有 config 走真模块（default* 计数需要真实的
- * getDBPath → EAGLEYE_DB_PATH）；其余相对 require 一律返回空 stub（kg-drainer
- * 的 stage runners / kg-drain 的 jobs 都是惰性 require，测试全部注入）。
+ * 编译被测模块。相对依赖里只有 config 和 kg-metrics 走真模块：default* 计数
+ * 需要真实的 getDBPath → EAGLEYE_DB_PATH，kg-metrics 的 readWorkloadFile()
+ * 就是生产环境读取积压的口径（同样按 EAGLEYE_DB_PATH 只读打开夹具库）。
+ * 其余相对 require 一律返回空 stub（kg-drainer 的 stage runners / kg-drain
+ * 的 jobs 都是惰性 require，测试全部注入）。
  */
 function compileSubject(filename, configSpecifier) {
   const subject = new Module(filename, module);
   subject.filename = filename;
   subject.require = id => {
     if (id === configSpecifier) return require('../../config');
+    if (id === './kg-metrics' || id === '../server/services/kg-metrics') return require('../kg-metrics');
     if (id.startsWith('.')) return {};
     return require(id);
   };

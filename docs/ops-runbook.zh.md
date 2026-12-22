@@ -167,14 +167,11 @@ TRANSLATE_LLM_BATCH_WORKERS=6     # translate 并发（同 enrich 策略）
 **根因**：Cloudflare 对 EagleyeBot UA 和无头请求返回 403（JS challenge）。
 **修复**：改用官方 Atom feed（`/feed`）+ 浏览器 UA（`server/connectors/producthunt.js`）。
 
-### 3.3 Startup Archive（Cloudflare + TLS 指纹 + 页面结构变更）
+### 3.3 Startup Archive 创始人经验档案
 
-**根因**（三重）：
-1. UA 被拦 → 改浏览器 UA
-2. **TLS 指纹（JA3）被拦** → node 的 TLS 握手被 Cloudflare 识别为 bot，curl 不会 → 降级到 curl 子进程
-3. 页面从纯文本改为 React SSR（`<time>` + `<h2>`）→ 重写解析正则
+从迁移 054 起，采集器通过 `sources.feed_url` 读取出版方的 Beehiiv RSS。先检查订阅地址、响应状态和每篇文章的独立链接。旧版首页 HTML 与 curl 降级路径已停用。
 
-**修复**：`server/connectors/startup-archive.js` 的 `fetchStartupArchiveHtml()` 先试 node fetchURL，403 时降级到 curl 子进程。
+历史条目保留原始发布时间，按请求日归档并标记为 `founder_archive`。整批保存成功后才提交 ETag 或 Last-Modified。遇到 304 或全部重复时，请结合最近成功时间和新增条目数判断健康情况。手动限量采集不会推进未保存完整的订阅版本。
 
 ### 3.4 通用连接器排错
 

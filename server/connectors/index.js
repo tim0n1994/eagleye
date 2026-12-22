@@ -159,6 +159,7 @@ async function fetchSourceAdmitted(slug, date, opts = {}) {
   // context); initialised here so the envelope field is always a number.
   // R2 观测性 B: `notModified` rides the same convention — incremented by
   // rss.js when a feed answers 304, always a number in the envelope.
+  const committedItems = [];
   const stats = { requested: 0, failed: 0, skipped: 0, retries: 0, notModified: 0 };
   // Connectors filter on compact yyyymmdd day strings (see base.js fetch
   // contract); callers pass the canonical digest date, so normalize here
@@ -215,7 +216,7 @@ async function fetchSourceAdmitted(slug, date, opts = {}) {
     // caused. Zero connector changes required.
     fetchPromise = runWithFetchContext({ stats, signal, deadline,
       lookbackHours: require('../services/collection-control').lookbackHours(slug) }, () =>
-      connector.fetch(compactDigestDate(date) || date, { limit, stats, signal }));
+      connector.fetch(compactDigestDate(date) || date, { limit, stats, signal, isCancelled: opts.isCancelled, committedItems }));
   } catch (err) {
     fetchPromise = Promise.reject(err);
   }
@@ -226,6 +227,19 @@ async function fetchSourceAdmitted(slug, date, opts = {}) {
   const retryCount = () => (Number.isFinite(stats.retries) ? stats.retries : 0);
   // R2 观测性 B: 304 counter — same always-a-number contract as retries.
   const notModifiedCount = () => (Number.isFinite(stats.notModified) ? stats.notModified : 0);
+  function interruptedResult(items = []) {
+    const fetched = stats.persisted ? stats.fetched : items.length;
+    return { source: slug, date, limit: limit ?? null, items: committedItems, inserted: stats.inserted || 0,
+      existing: stats.existing || 0, duplicates: stats.duplicates || 0, failed: stats.failed,
+      requested: stats.requested || fetched, fetched, skipped: stats.skipped + (stats.persisted ? 0 : items.length),
+      duration_ms: elapsedMs(), retries: retryCount(), notModified: notModifiedCount() };
+  }
+  function cancelledResult(items) {
+    const receipt = { ...interruptedResult(items), cancelled: true };
+    recordFetchDuration(slug, receipt.duration_ms);
+    try { require('../services/collection-control').recordCollection(slug, { ...stats, ...receipt }); } catch { /* preserve cancellation */ }
+    return returnDetails ? receipt : committedItems;
+  }
   try {
     try {
       const items = await Promise.race([fetchPromise, aborted]);
@@ -233,28 +247,26 @@ async function fetchSourceAdmitted(slug, date, opts = {}) {
       if (Date.now() >= deadline) controller.abort(timeoutError);
       signal.throwIfAborted();
       if (!Array.isArray(items)) throw new Error(`Invalid item response from source: ${slug}`);
-      stats.parsed = !stats.notModified;
+      stats.parsed ??= !stats.notModified;
       const selected = limit === undefined ? items : items.slice(0, limit);
-      if (opts.isCancelled?.()) {
-        const durationMs = elapsedMs();
-        recordFetchDuration(slug, durationMs);
-        return returnDetails ? { source: slug, date, limit: limit ?? null, cancelled: true,
-          items: [], inserted: 0, existing: 0, failed: stats.failed,
-          requested: stats.requested || items.length, fetched: items.length,
-          skipped: stats.skipped + items.length, duration_ms: durationMs, retries: retryCount(),
-          notModified: notModifiedCount() } : [];
-      }
-      const saved = connector.saveItems(selected, { returnDetails: true });
+      if (opts.isCancelled?.()) return cancelledResult(items);
+      // Incremental connectors can own their writes and cursor checkpoints.
+      // They return the inserted rows and counts instead of a second save.
+      if (stats.persisted && stats.error) throw Object.assign(new Error(stats.error), { code: stats.error_code });
+      const saved = stats.persisted
+        ? { items, inserted: stats.inserted, existing: stats.existing || 0, duplicates: stats.duplicates || 0 }
+        : connector.saveItems(selected, { returnDetails: true });
+      const fetched = stats.persisted ? stats.fetched : items.length;
       if (saved?.error || saved?.failed) throw new Error(saved.error || 'Items could not be persisted');
       // A bounded manual sample must not advance a whole-feed validator.
-      if (selected.length === items.length && !stats.failed && !saved.skipped) {
+      if (!stats.partial && selected.length === items.length && !stats.failed && !saved.skipped) {
         for (const commit of stats.commitValidators || []) commit();
       }
       const { recordCollection } = require('../services/collection-control');
-      recordCollection(slug, { ...stats, ...saved, fetched: items.length,
+      recordCollection(slug, { ...stats, ...saved, fetched,
         failed: stats.failed + (saved.failed || 0),
-        partial: selected.length < items.length || stats.failed > 0,
-        requestSucceeded: true, parsed: !stats.notModified });
+        partial: stats.partial || selected.length < items.length || stats.failed > 0,
+        requestSucceeded: stats.requestSucceeded ?? true, parsed: stats.parsed });
       if (!returnDetails) {
         recordFetchDuration(slug, elapsedMs());
         return Array.isArray(saved) ? saved : saved.items;
@@ -272,11 +284,13 @@ async function fetchSourceAdmitted(slug, date, opts = {}) {
         source: slug,
         date,
         limit: limit ?? null,
-        requested: stats.requested || items.length,
-        fetched: items.length,
+        requested: stats.requested || fetched,
+        fetched,
         skipped: (savedCounts.skipped || 0) + stats.skipped + (items.length - selected.length),
         failed: (savedCounts.failed || 0) + stats.failed,
+        ...(stats.partial ? { partial: true } : {}),
         partial_errors: stats.partialErrors || [],
+        ...(stats.fallbacks?.length ? { fallbacks: stats.fallbacks } : {}),
         duration_ms: durationMs,
         retries: retryCount(),
         notModified: notModifiedCount(),
@@ -292,17 +306,21 @@ async function fetchSourceAdmitted(slug, date, opts = {}) {
       // (err.retries beside err.duration_ms) so error rows show how hard the
       // round tried before giving up.
       const durationMs = elapsedMs();
+      if (opts.signal?.aborted || opts.isCancelled?.() || err?.name === 'CancelledError') {
+        const receipt = cancelledResult();
+        if (opts.signal?.aborted) throw err;
+        return receipt;
+      }
       if (typeof err === 'object' && err !== null) {
-        // A parent cancellation is deliberate caller state; keep it distinct
-        // from a source's timeout budget so bookkeeping can classify it as
-        // cancelled instead of timeout.
-        if (opts.signal?.aborted && err.name !== 'TimeoutError') err.name = 'CancelledError';
         if (err.duration_ms === undefined) err.duration_ms = durationMs;
         if (err.retries === undefined) err.retries = retryCount();
       }
       recordFailedAttempt(slug, err, durationMs);
       try { require('../services/collection-control').recordCollection(slug,
         { ...stats, error: classifyFetchError(err) }); } catch { /* preserve original error */ }
+      if (returnDetails && stats.persisted) {
+        return { ...interruptedResult(), status: 'failed', error: err.message, failed: Math.max(1, stats.failed) };
+      }
       throw err;
     }
   } finally {
@@ -346,7 +364,7 @@ async function fetchAllSources(date, opts = {}) {
   const reused = new Map();
   for (const row of checkpoint) {
     if (!row?.source || !activeSources.has(row.source) || reused.has(row.source)) continue;
-    if (row.error || row.status === 'failed' || row.failed > 0) continue;
+    if (row.cancelled || row.error || row.status === 'failed' || row.failed > 0) continue;
     reused.set(row.source, { ...row, checkpoint_reused: true });
   }
   const results = [...reused.values()];
@@ -411,8 +429,10 @@ async function fetchAllSources(date, opts = {}) {
       const result = Array.isArray(r)
         ? { source: source.slug, items: r.length, duration_ms: null, retries: null, notModified: null }
         : { source: source.slug, items: (r.items || []).length, duplicates: r.duplicates || 0,
+          ...(r.fallbacks?.length ? { fallbacks: r.fallbacks } : {}),
+          ...(r.cancelled ? { cancelled: true } : {}),
           ...(r.failed > 0 ? { failed: r.failed, partial_errors: r.partial_errors,
-            error: `${r.failed} upstream request(s) failed; available items were saved` } : {}),
+            error: r.error || `${r.failed} upstream request(s) failed; available items were saved` } : {}),
           duration_ms: r.duration_ms ?? null, retries: r.retries ?? null, notModified: r.notModified ?? 0 };
       results.push(result);
       completed++;

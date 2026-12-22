@@ -17,6 +17,16 @@ function tableExists(db, name) {
   ).get(name));
 }
 
+function readSearchContent(db, item) {
+  // Older databases index the item's original summary until the search migration runs.
+  const viewExists = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'view' AND name = 'search_item_content'"
+  ).get();
+  if (!viewExists) return item.original_summary;
+  const content = db.prepare('SELECT summary FROM search_item_content WHERE item_rowid = ?').get(item.rowid);
+  return content?.summary ?? item.original_summary;
+}
+
 function readItem(db, itemId) {
   return db.prepare(`
     SELECT rowid, id, title, title_zh, original_summary
@@ -47,7 +57,7 @@ function consumeIndexEvent(db, event) {
   db.prepare(`
     INSERT INTO items_fts(rowid, title, title_zh, summary)
     VALUES (?, ?, COALESCE(?, ''), COALESCE(?, ''))
-  `).run(item.rowid, item.title, item.title_zh, item.original_summary);
+  `).run(item.rowid, item.title, item.title_zh, readSearchContent(db, item));
   return { item_id: itemId, repaired: true };
 }
 
