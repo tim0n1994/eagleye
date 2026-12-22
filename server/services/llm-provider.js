@@ -316,6 +316,7 @@ function buildLegacyProvider(cfg) {
         endpoint_id: 'legacy', protocol, provider: protocol === 'anthropic' ? 'claude' : protocol,
         requested_model: cfg.model, model: response.model || cfg.model, latency_ms: response.latency_ms,
         usage: response.usage, attempts: 1, trace_id: require('node:crypto').randomUUID(),
+        ...(options.thinkingBudgetTokens && { reasoningObserved: response.reasoningObserved }),
       } };
     },
     async call(prompt, options = {}) { return (await this.callWithMetadata(prompt, options)).text; },
