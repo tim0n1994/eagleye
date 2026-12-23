@@ -48,6 +48,12 @@ Candidate: `<release-root>/paid-plans-20261111`.
 Baseline: `<release-root>/i18n-hallmark-20261111`.
 Switched after confirming there were no active collection/backfill jobs. Service drop-in: ~/.config/systemd/user/argus-eagleye.service.d/zzzzzzzzzz-paid-plans.conf. Protected configuration: ~/.config/argus/eagleye-billing.env (mode 0600). Previous release and all existing service environment remain preserved. Rollback: remove only the paid-plans drop-in, daemon-reload and restart after jobs drain. SQLite tables are additive and need not be removed.
 
+Update 2026-12-24: release pins were consolidated into the fixed release file
+described in [the operations README](../deploy/thinkpad/README.md). The
+paid-plans drop-in now carries only its `EnvironmentFile` line for the billing
+configuration, so the rollback above is unchanged: remove that one drop-in,
+daemon-reload and restart after jobs drain.
+
 ## Repository synchronization
 
 This release is synchronized on top of the existing production baseline `8233b3d`, including password recovery, verification delivery, neuroscience, specialist sources and intelligence indexing. Runtime code and dependency manifests are compared byte-for-byte with the active release. Private environment files, database contents, session tokens, local screenshots and per-host credentials are excluded from Git. Operator-specific paths in this document are placeholders.
