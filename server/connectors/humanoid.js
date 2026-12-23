@@ -11,11 +11,16 @@
 const { BaseConnector, classifyFetchError } = require('./base');
 const { fetchURL, currentFetchDeadline } = require('../services/utils');
 const userData = require('../db/user-data');
-const { isWithinFetchWindow, compactDigestDate, todayDigestDate } = require('../services/date-contract');
+const { isWithinFetchWindow, fetchWindowBounds, compactDigestDate, todayDigestDate } = require('../services/date-contract');
 const { load, MAX_BYTES } = require('../services/html');
 
 // Known RSS/news sources for humanoid robotics companies
 const TESLA_BLOG = 'https://www.tesla.cn/blog';
+// The blog embeds only the first page of posts. Every further page is one
+// request against the list-view endpoint named in that payload, so a run
+// never walks more than this many pages.
+const TESLA_MAX_PAGES = 3;
+const HOUR_MS = 3600e3;
 const HUMAN_NEWS_SOURCES = [
   { name: 'Tesla Optimus', url: TESLA_BLOG, type: 'scrape', gzip: true },
   { name: 'Figure AI', url: 'https://www.figure.ai/news', type: 'scrape' },
@@ -40,23 +45,54 @@ const HUMAN_FEEDS = [
 
 // Tesla puts the heading and publication day next to a generic “继续阅读”
 // link. Its blog mixes English and Chinese posts, including non-robotics news.
-function teslaTeasers(html) {
+//
+// Posts are dated by calendar day only, in the publisher's zone: a Chinese
+// date (2024 年 10 月 27 日) is an Asia/Shanghai day, an English one
+// (October 27, 2024) a North American day. publishedAt keeps the day as
+// YYYY-MM-DD (date contract), while `start`/`end` bound that local day so the
+// whole day can be compared with the fetch window: a post dated "today" in
+// China must not read as 15h in the future at the 01:00 Asia/Shanghai run
+// (its UTC midnight is still ahead), and a late-evening US post must not read
+// as a day old at the next run. The North American bounds span Eastern
+// through Pacific time so DST needs no calendar.
+function teslaDay(date) {
+  if (typeof date !== 'string') return null;
+  const cn = date.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  const en = date.match(/[A-Za-z]+ \d{1,2}, \d{4}/);
+  const midnight = cn ? Date.UTC(+cn[1], +cn[2] - 1, +cn[3]) : en ? Date.parse(en[0] + ' UTC') : NaN;
+  if (!Number.isFinite(midnight)) return null;
+  return {
+    publishedAt: new Date(midnight).toISOString().slice(0, 10),
+    start: midnight + (cn ? -8 : 4) * HOUR_MS,
+    end: midnight + (cn ? 16 : 32) * HOUR_MS,
+  };
+}
+
+function teslaDayInWindow(day) {
+  const { start, end } = fetchWindowBounds();
+  return day.end >= start && day.start <= end;
+}
+
+// Reads the teaser cards plus the embedded `blog_posts` payload (engine,
+// items, items_per_page, page, total_items, endpoint, tags). `moreItems`
+// holds the items of pages fetched by _teslaOlderPages.
+function teslaListing(html, moreItems = []) {
   const $ = load(html);
   const posts = new Map();
+  const listing = { posts, items: [], itemsPerPage: 0, totalItems: 0, page: 0, endpoint: null, tags: 'none' };
   function add(href, title, summary, date) {
     if (typeof href !== 'string' || !href || !title) return;
     let url;
     try { url = new URL(href, TESLA_BLOG); } catch { return; }
     if (url.origin !== new URL(TESLA_BLOG).origin || !url.pathname.startsWith('/blog/')) return;
     const key = url.origin + url.pathname.replace(/\/$/, '');
-    const cn = date.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
-    const en = date.match(/[A-Za-z]+ \d{1,2}, \d{4}/);
-    const day = cn ? Date.UTC(+cn[1], +cn[2] - 1, +cn[3]) : en && Date.parse(en[0] + ' UTC');
-    if (!Number.isFinite(day) && posts.get(key)?.publishedAt) return;
+    const day = teslaDay(date);
+    // An undated copy of a post must not replace its dated entry.
+    if (!day && posts.get(key)?.day) return;
     posts.set(key, {
       title,
       summary,
-      publishedAt: Number.isFinite(day) ? new Date(day).toISOString().slice(0, 10) : null,
+      day,
     });
   }
   $('.tcl-article-teaser').each((_, el) => {
@@ -71,14 +107,40 @@ function teslaTeasers(html) {
     try { payload = JSON.parse($(el).html()); } catch { return; }
     const data = payload?.data;
     if (data?.engine !== 'blog_posts' || !Array.isArray(data.items)) return;
-    for (const post of data.items) {
-      if (typeof post?.heading !== 'string' || typeof post.published_date !== 'string') continue;
-      const summary = typeof post.summary === 'string' ? load(post.summary).text().trim() : '';
-      add(post.url, post.heading.trim(), summary, post.published_date);
-    }
+    Object.assign(listing, {
+      items: data.items,
+      itemsPerPage: Number(data.items_per_page) || 0,
+      totalItems: Number(data.total_items) || 0,
+      page: Number(data.page) || 0,
+      endpoint: typeof data.endpoint === 'string' ? data.endpoint : null,
+      tags: data.tags || 'none',
+    });
   });
-  return posts;
+  for (const post of [...listing.items, ...moreItems]) {
+    if (typeof post?.heading !== 'string' || typeof post.published_date !== 'string') continue;
+    const summary = typeof post.summary === 'string' ? load(post.summary).text().trim() : '';
+    add(post.url, post.heading.trim(), summary, post.published_date);
+  }
+  return listing;
 }
+
+// URL of the next listing page, or null when the payload says there is no
+// next page, the endpoint is not same-origin, or the current page already
+// reaches back past the window (nothing older can be in window).
+function teslaNextPage(listing) {
+  const { items, itemsPerPage, totalItems, page, endpoint, tags } = listing;
+  if (typeof endpoint !== 'string' || !(itemsPerPage > 0) || (page + 1) * itemsPerPage >= totalItems) return null;
+  const dated = items.map(post => teslaDay(post.published_date)).filter(Boolean);
+  if (!dated.length || dated.some(day => day.end < fetchWindowBounds().start)) return null;
+  const path = endpoint.split('{items_per_page}').join(itemsPerPage)
+    .split('{page}').join(page + 1).split('{tags}').join(encodeURIComponent(tags || 'none'));
+  try {
+    const url = new URL(path, TESLA_BLOG);
+    return url.origin === new URL(TESLA_BLOG).origin ? url.href : null;
+  } catch { return null; }
+}
+
+const TESLA_SUBJECT = /\b(?:optimus|tesla[ -]?bot|humanoids?)\b|人[形型]机器人|擎天柱|特斯拉机器人/i;
 
 class HumanoidConnector extends BaseConnector {
   constructor() {
@@ -173,9 +235,10 @@ class HumanoidConnector extends BaseConnector {
       stats.requested = (stats.requested || 0) + 1;
       try {
         const body = await fetchURL(source.url, { signal, gzip: source.gzip, maxBytes: MAX_BYTES });
+        const moreItems = source.url === TESLA_BLOG ? await this._teslaOlderPages(body, { signal, dateStr }) : [];
         const parsed = source.type === 'json'
           ? this._parseFourier(body, dateStr)
-          : this._scrapePage(body, dateStr, source.name, source.url, source.articlePath);
+          : this._scrapePage(body, dateStr, source.name, source.url, source.articlePath, moreItems);
         items.push(...parsed);
         succeeded++;
         recovered(source);
@@ -186,6 +249,33 @@ class HumanoidConnector extends BaseConnector {
 
     if (!succeeded) throw new Error('All humanoid news endpoints failed');
     return items;
+  }
+
+  // Tesla blog pages beyond the embedded first one (see TESLA_MAX_PAGES). The
+  // page is only requested while every dated post so far is inside the fetch
+  // window, so a missing or failing endpoint leaves a complete in-window
+  // listing in place and is logged instead of failing the source.
+  async _teslaOlderPages(html, { signal, dateStr } = {}) {
+    const pages = [];
+    // _scrapePage only collects for the current local day (see its gate).
+    if (dateStr !== compactDigestDate(todayDigestDate())) return pages;
+    let listing = teslaListing(html);
+    for (let page = 1; page < TESLA_MAX_PAGES; page++) {
+      const url = teslaNextPage(listing);
+      if (!url) break;
+      let payload;
+      try {
+        payload = JSON.parse(await fetchURL(url, { signal, gzip: true, maxBytes: MAX_BYTES, headers: { Accept: 'application/json' } }));
+      } catch (err) {
+        signal?.throwIfAborted();
+        console.warn(`[${this.slug}] Tesla blog page ${page} unavailable (${url}): ${err.message.replace(/\s+/g, ' ').slice(0, 160)}`);
+        break;
+      }
+      if (!Array.isArray(payload?.items) || !payload.items.length) break;
+      pages.push(...payload.items);
+      listing = { ...listing, items: payload.items, page };
+    }
+    return pages;
   }
 
   _parseSyndicatedRSS(body, dateStr, source) {
@@ -283,7 +373,7 @@ class HumanoidConnector extends BaseConnector {
     return items;
   }
 
-  _scrapePage(html, dateStr, companyName, pageUrl, articlePath) {
+  _scrapePage(html, dateStr, companyName, pageUrl, articlePath, moreItems = []) {
     const items = [];
     const now = new Date();
     // D2: the company-page add-on gate compares against the LOCAL calendar
@@ -296,7 +386,7 @@ class HumanoidConnector extends BaseConnector {
 
     // Try to extract article links and titles
     const tesla = pageUrl === TESLA_BLOG;
-    const teasers = tesla && /tcl-article-teaser|react-data-list_view_/.test(html) ? teslaTeasers(html) : null;
+    const teasers = tesla && /tcl-article-teaser|react-data-list_view_/.test(html) ? teslaListing(html, moreItems).posts : null;
     const articleRegex = /<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
     function* links() {
       // Structured listings carry dates. A second, undated anchor for the
@@ -309,6 +399,7 @@ class HumanoidConnector extends BaseConnector {
     }
     const seen = new Set();
     let listed = 0;
+    let newest = null;
 
     for (const [link, label] of links()) {
       let href = link;
@@ -340,9 +431,10 @@ class HumanoidConnector extends BaseConnector {
 
       if (tesla) {
         listed++;
+        if (teaser?.day && (!newest || teaser.day.start > newest.day.start)) newest = { day: teaser.day, url: href };
         const subject = [text, teaser?.summary, articleUrl.pathname].join(' ');
-        if (!/\b(?:optimus|tesla[ -]?bot|humanoids?)\b|人[形型]机器人|擎天柱|特斯拉机器人/i.test(subject)) continue;
-        if (teaser?.publishedAt && !isWithinFetchWindow(teaser.publishedAt)) continue;
+        if (!TESLA_SUBJECT.test(subject)) continue;
+        if (teaser?.day && !teslaDayInWindow(teaser.day)) continue;
       }
 
       const key = text.slice(0, 50);
@@ -355,7 +447,7 @@ class HumanoidConnector extends BaseConnector {
           url: href,
           description: teaser?.summary || `${companyName} news: ${text}`,
           // A listing without an article date does not establish publication time.
-          publishedAt: teaser?.publishedAt || null,
+          publishedAt: teaser?.day?.publishedAt || null,
           sourcePayload: {
             company: companyName,
             scraped_from: pageUrl,
@@ -373,6 +465,15 @@ class HumanoidConnector extends BaseConnector {
     }
 
     if (tesla && !listed) throw new Error('No recognizable articles on Tesla blog');
+    // A recognizable listing with nothing to collect is either a dormant blog
+    // or an active one without Optimus news; say which, so an empty round is
+    // distinguishable in the journal from a broken source.
+    if (tesla && listed && !items.length) {
+      const where = newest ? `newest post ${newest.day.publishedAt} ${newest.url}` : 'no dated post';
+      const dormant = newest && !teslaDayInWindow(newest.day);
+      const line = `[${this.slug}] Tesla blog ${dormant ? 'dormant, newest post outside the fetch window' : 'has no in-window Optimus post'} (${listed} listed, ${where})`;
+      if (dormant) console.warn(line); else console.log(line);
+    }
     return items;
   }
 }
