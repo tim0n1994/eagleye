@@ -16,6 +16,12 @@ function dateState(date, total, now) {
 function getSystemStats(db, { now = new Date(), dbPath = getDBPath() } = {}) {
   // Existence alone is insufficient: imports may leave empty or duplicate rows.
   // A current item succeeds if any attached row contains actual summary text.
+  // Every count that needs a live item is taken in this one pass over the
+  // covering live-item index: each EXISTS probe walks a small index only, and
+  // information_items.id is unique, so counting live items with a matching row
+  // equals COUNT(DISTINCT) over the joined rows without a temporary B-tree or
+  // a wide table row read per count. On a cold database the separate scans and
+  // row reads cost seconds of random page reads.
   const stats = db.prepare(`
     WITH summary_items AS (
       SELECT item_id
@@ -29,25 +35,22 @@ function getSystemStats(db, { now = new Date(), dbPath = getDBPath() } = {}) {
       COALESCE(SUM(CASE WHEN a.item_id IS NULL AND COALESCE(i.enrichment_attempts, 0) < 3 THEN 1 ELSE 0 END), 0) AS enrichment_backlog,
       COALESCE(SUM(CASE WHEN a.item_id IS NULL AND COALESCE(i.enrichment_attempts, 0) >= 3 THEN 1 ELSE 0 END), 0) AS poisoned_items,
       MAX(NULLIF(i.digest_date, '')) AS latest_digest_date,
-      MAX(strftime('%Y-%m-%dT%H:%M:%fZ', i.fetched_at)) AS latest_item_fetched_at
+      MAX(strftime('%Y-%m-%dT%H:%M:%fZ', i.fetched_at)) AS latest_item_fetched_at,
+      COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM signal_scores ss WHERE ss.item_id = i.id)) AS scored,
+      COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM signal_scores ss WHERE ss.item_id = i.id AND ss.signal_type = 'uncategorized')) AS uncategorized,
+      COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM item_features f WHERE f.item_id = i.id)) AS kg_features,
+      COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM item_vectors v WHERE v.item_id = i.id)) AS vector_items
     FROM information_items i LEFT JOIN summary_items a ON a.item_id = i.id
     WHERE i.duplicate_of IS NULL
   `).get();
   stats.translation_backlog = countPendingTranslations(db);
-  // Each EXISTS probe walks a covering index only. information_items.id is
-  // unique, so counting live items with a matching row equals COUNT(DISTINCT)
-  // over the joined rows without a temporary B-tree per count.
   Object.assign(stats, db.prepare(`SELECT
     (SELECT COUNT(*) FROM ai_summaries) AS summary_rows,
-    (SELECT COUNT(*) FROM information_items i WHERE i.duplicate_of IS NULL AND EXISTS (SELECT 1 FROM signal_scores ss WHERE ss.item_id = i.id)) AS scored,
-    (SELECT COUNT(DISTINCT ss.item_id) FROM signal_scores ss WHERE ss.signal_type = 'uncategorized' AND EXISTS (SELECT 1 FROM information_items i WHERE i.id = ss.item_id AND i.duplicate_of IS NULL)) AS uncategorized,
     (SELECT COUNT(*) FROM research_reports WHERE status = 'completed') AS research_reports,
     (SELECT COUNT(*) FROM saved_items) AS saved_items,
     (SELECT COUNT(*) FROM seen_items) AS seen_items,
     (SELECT COUNT(*) FROM canonical_entities) AS entities,
-    (SELECT COUNT(*) FROM dynamic_topics) AS dynamic_topics,
-    (SELECT COUNT(*) FROM information_items i WHERE i.duplicate_of IS NULL AND EXISTS (SELECT 1 FROM item_features f WHERE f.item_id = i.id)) AS kg_features,
-    (SELECT COUNT(*) FROM information_items i WHERE i.duplicate_of IS NULL AND EXISTS (SELECT 1 FROM item_vectors v WHERE v.item_id = i.id)) AS vector_items
+    (SELECT COUNT(*) FROM dynamic_topics) AS dynamic_topics
   `).get());
   stats.enrichment_success = stats.summaries;
   stats.enrichment_exhausted = stats.poisoned_items;
