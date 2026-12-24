@@ -76,7 +76,11 @@ function selectionMarkdown(slate) {
 }
 
 function text(value, label, limit) {
-  if (typeof value !== 'string' || !value.trim() || Array.from(value).length > limit) throw new Error(label + ' 缺失或超过长度限制');
+  // The message is the retry feedback the model receives, so it names the
+  // field and the limit; the X thread errors already do the same.
+  const length = typeof value === 'string' ? Array.from(value.trim()).length : 0;
+  if (!length) throw new Error(`${label}缺失，需要 1 至 ${limit} 个字符`);
+  if (length > limit) throw new Error(`${label}有 ${length} 个字符，超过 ${limit} 个字符的上限`);
   return value.trim();
 }
 
@@ -228,9 +232,10 @@ function validateEdition(value, papers, checkedEvidence) {
   const article = validateArticle(value.wechat, evidence);
   const red = value.xiaohongshu;
   if (!Array.isArray(red.cards) || red.cards.length < 2 || red.cards.length > 6) throw new Error('小红书需要 2 至 6 张图卡');
-  const cards = red.cards.map(card => {
-    const refs = validateReferences(card.evidence_ids, evidence, '小红书图卡');
-    return { title: text(card.title, '图卡标题', 34), body: text(card.body, '图卡正文', 155), evidence_ids: refs,
+  const cards = red.cards.map((card, index) => {
+    const label = `第 ${index + 1} 张图卡`;
+    const refs = validateReferences(card.evidence_ids, evidence, label);
+    return { title: text(card.title, label + '标题', 34), body: text(card.body, label + '正文', 155), evidence_ids: refs,
       source_ids: [...new Set(evidence.filter(entry => refs.includes(entry.id)).map(entry => entry.paper_id))] };
   });
   return {
@@ -238,7 +243,7 @@ function validateEdition(value, papers, checkedEvidence) {
     xiaohongshu: {
       title: text(checkedEvidence ? red.title : generatedRedTitle(red.title, [value.cover?.problem, cards[0].title, article.title]), '小红书标题', 20),
       caption: text(red.caption, '小红书正文', 900),
-      tags: (Array.isArray(red.tags) ? red.tags : []).slice(0, 8).map(tag => text(tag, '小红书标签', 24)),
+      tags: (Array.isArray(red.tags) ? red.tags : []).slice(0, 8).map((tag, index) => text(tag, `第 ${index + 1} 个小红书标签`, 24)),
       cards,
     },
     x: validateThread(value.x, papers, evidence, !checkedEvidence),
