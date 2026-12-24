@@ -120,6 +120,30 @@ function resolvePublishedMs(published) {
 }
 
 /**
+ * Bounds of the D2 fetch window as epoch ms: the closed interval
+ * [now - lookbackHours, now + futureHours] (defaults 36h back / 1h ahead).
+ * Exposed for sources that only know a publication DAY (Tesla's blog) and
+ * must test whether that whole calendar day overlaps the window instead of
+ * pinning it to one instant.
+ *
+ * @param {{ now?: number, lookbackHours?: number, futureHours?: number }} [options]
+ * @returns {{ now: number, start: number, end: number }}
+ */
+function fetchWindowBounds(options) {
+  const opts = options || {};
+  const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+  const contextLookback = require('./utils').currentFetchLookbackHours();
+  const configuredLookback = Number.isFinite(opts.lookbackHours) && opts.lookbackHours > 0
+    ? opts.lookbackHours
+    : fetchLookbackHours();
+  const lookbackHours = Math.max(configuredLookback, contextLookback);
+  const futureHours = Number.isFinite(opts.futureHours) && opts.futureHours > 0
+    ? opts.futureHours
+    : DEFAULT_FETCH_FUTURE_HOURS;
+  return { now, start: now - lookbackHours * HOUR_MS, end: now + futureHours * HOUR_MS };
+}
+
+/**
  * D2 time-window freshness test. An item is "new" when its publish time is
  * within the closed interval [now - lookbackHours, now + futureHours]
  * (defaults 36h back / 1h ahead). Missing or unparseable input is always
@@ -131,19 +155,10 @@ function resolvePublishedMs(published) {
  * @returns {boolean}
  */
 function isWithinFetchWindow(published, options) {
-  const opts = options || {};
-  const now = Number.isFinite(opts.now) ? opts.now : Date.now();
-  const contextLookback = require('./utils').currentFetchLookbackHours();
-  const configuredLookback = Number.isFinite(opts.lookbackHours) && opts.lookbackHours > 0
-    ? opts.lookbackHours
-    : fetchLookbackHours();
-  const lookbackHours = Math.max(configuredLookback, contextLookback);
-  const futureHours = Number.isFinite(opts.futureHours) && opts.futureHours > 0
-    ? opts.futureHours
-    : DEFAULT_FETCH_FUTURE_HOURS;
   const ts = resolvePublishedMs(published);
   if (ts === null) return false;
-  return ts >= now - lookbackHours * HOUR_MS && ts <= now + futureHours * HOUR_MS;
+  const { start, end } = fetchWindowBounds(options);
+  return ts >= start && ts <= end;
 }
 
 /**
@@ -188,5 +203,6 @@ module.exports = {
   previousDigestDate,
   backfillPublishedProvenance,
   isWithinFetchWindow,
+  fetchWindowBounds,
   fetchLookbackHours,
 };

@@ -3,17 +3,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { getDBPath } = require('../config');
-// KG metrics move with the two-hourly drainer, yet a fresh worker process pays
-// a cold index walk of many seconds. The last computed response is kept next to
-// the database so that a restart serves it at once while the worker refreshes.
+// KG metrics move with the two-hourly drainer, and the stats census makes a
+// quarter of a million index probes; a fresh worker process pays many seconds
+// of cold page reads for either. The last computed response is kept next to the
+// database so that a restart serves it at once while the worker refreshes.
 const SNAPSHOT_MAX_AGE_MS = 24 * 3600000;
-const SNAPSHOT_VIEWS = new Set(['kg-metrics']);
+// A view restores only a response of its own shape, never a truncated file.
+const SNAPSHOT_VIEWS = new Map([
+  ['kg-metrics', data => Boolean(data.tables) && Array.isArray(data.coverage_by_source)],
+  ['stats', data => Number.isInteger(data.total_items) && Array.isArray(data.connectors)],
+]);
 function snapshotFile(view) { return getDBPath() + '.' + view + '.json'; }
 function loadSnapshot(view) {
+  const isShape = SNAPSHOT_VIEWS.get(view);
+  if (!isShape) return null;
   try {
     const data = JSON.parse(fs.readFileSync(snapshotFile(view), 'utf8'));
     const at = Date.parse(data.computed_at || '');
-    return Number.isFinite(at) && data.tables && Array.isArray(data.coverage_by_source) ? { data, at } : null;
+    return Number.isFinite(at) && isShape(data) ? { data, at } : null;
   } catch { return null; }
 }
 function saveSnapshot(view, data) {
@@ -235,9 +242,10 @@ function createReader(READ_TIMEOUT_MS) {
       }
     }
     entry = responses.get(key);
-    // KG metrics are a dashboard read: the last snapshot is served while it is
-    // refreshed. Nothing schedules from recent_runs (the drainer reads the
-    // workload file itself), so a stale success cannot drive any work.
+    // KG metrics and stats are dashboard reads: the last result is served while
+    // it is refreshed. Nothing schedules from recent_runs or kg_workload (the
+    // drainer reads the workload file itself), so a stale success cannot drive
+    // any work.
     if (entry && Date.now() - entry.at < maxAge(query)) {
       responses.delete(key);
       responses.set(key, entry);
@@ -248,11 +256,13 @@ function createReader(READ_TIMEOUT_MS) {
       return Promise.resolve(entry.data);
     }
     // A restored snapshot outlives the stale window once: the reader gets it at
-    // once and a refresh at reader priority runs behind it.
+    // once and a refresh runs behind it. The refresh keeps the caller's
+    // priority, so a boot warmup on the shared reader stays preemptable while a
+    // real reader joining it raises it.
     if (entry?.boot && Date.now() - entry.at < SNAPSHOT_MAX_AGE_MS) {
       if (Date.now() >= entry.retryAt) {
         entry.retryAt = Date.now() + 15000;
-        refresh(query, key, false).catch(error => console.warn('[analytics refresh]', error.message));
+        refresh(query, key, low).catch(error => console.warn('[analytics refresh]', error.message));
       }
       return Promise.resolve(entry.data);
     }
@@ -296,6 +306,9 @@ function startRadar() {
   warmTimer = setInterval(tick, 30000);
   warmTimer.unref();
   tick();
+  // A restored stats snapshot is refreshed at once behind the first discover
+  // warmup, rather than waiting 30 s for its tick or for a reader.
+  warm({ view: 'stats' }, 'stats', 0);
 }
 function stopRadar() {
   clearInterval(warmTimer);

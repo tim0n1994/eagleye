@@ -12,12 +12,28 @@ export PATH="$HOME/.local/bin:$PATH"
 cd "$HOME/projects/eagleye"
 ```
 
-The API is pinned to the validated release directory via a systemd drop-in.
+The API, MCP, proxy and drain units are pinned to the validated release
+directory by one fixed drop-in each: `<unit>.service.d/` followed by 60 `z` and
+`-release.conf`. Every deploy rewrites that file in place. Never add another
+release drop-in: drop-ins apply in filename order, so old ones pile up and a
+wrongly named one silently wins. Feature settings keep their own drop-ins and
+sort before the release file.
 Inspect `systemctl --user show argus-eagleye.service -p WorkingDirectory -p ExecStart`
 instead of treating the development checkout as the running release. The live
 database is selected by the private `EAGLEYE_DB_PATH` setting. Make feature changes in
 a separate worktree, with an isolated database and port; merge and deploy after checks.
 Do not restart the API while a collection or backfill job is active.
+
+Switch releases with the helper shipped in the new release. It carries the unit
+commands over from the current release file, refuses to rewrite a file that
+holds settings a deploy does not own, backs up the previous file and verifies
+the loaded pin. It restarts nothing: drain jobs, then restart each unit with a
+probe. `--restore` puts the previous release files back.
+
+```sh
+python3 -B "$NEW/deploy/thinkpad/pin-release.py" --release "$NEW" --previous "$OLD" --db "$EAGLEYE_DB_PATH" --log "$LOG" --apply
+python3 -B "$NEW/deploy/thinkpad/pin-release.py" --restore "$LOG" --previous "$OLD"
+```
 
 ```sh
 git worktree add -b codex/my-change "$HOME/worktrees/eagleye-my-change" main
