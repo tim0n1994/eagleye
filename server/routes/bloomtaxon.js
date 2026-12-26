@@ -306,7 +306,20 @@ async function handleBloomTaxon(req, res, parsed, options = {}) {
     if (result.research_mode === 'external' && observation.run) {
       result.directory_evidence = directorySnapshot(producer.sourceRecovery.sources);
       if (!observation.run.source_checks?.length) result.source_recovery = producer.sourceRecovery;
-      if (observation.run.new_events === 0 && !observation.run.zero_reason) result.receipt_guide = producer.receiptGuide;
+      // Replays must acknowledge the original accepted data, not a changed payload.
+      const saved = conn.prepare('SELECT report FROM bloomtaxon_cloud_runs WHERE run_id=?').get(observation.run.run_id);
+      if (saved) {
+        const run = JSON.parse(saved.report);
+        result.run_receipt = { run_id:run.run_id, new_events:run.new_events,
+          zero_reason:run.zero_reason || null, source_checks:run.source_checks?.map(check => check.id) || [] };
+        if (run.new_events === 0 && !run.zero_reason) {
+          result.receipt_guide = producer.receiptGuide;
+          result.producer_notice ||= producer.reviewNotice;
+        }
+        res.once('finish', () => console.info('[BloomTaxon] Run receipt', result.status,
+          'reason', run.zero_reason || (run.new_events ? 'new_events' : 'unreported'),
+          'notice', result.producer_notice === producer.reviewNotice ? 'review-v2' : 'none'));
+      }
     }
     result.handover_acknowledged = cloud.acknowledged(conn);
     console.info('[BloomTaxon] Cloud delivery', result.status, 'cards', observation.findings.length,

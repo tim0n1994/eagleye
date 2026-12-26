@@ -67,17 +67,23 @@ async function schoolEntries(source) {
 async function latestEntries(source) {
   if (schoolDirectories.includes(source)) return schoolEntries(source);
   const url = new URL(source.endpoint);
-  const params = new URLSearchParams(source.parameters);
-  const options = { method: source.method, redirect: 'error', signal: AbortSignal.timeout(10000) };
-  if (source.method === 'GET') url.search = params.toString();
-  else options.body = params;
-  const response = await fetch(url, options);
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error('http_' + response.status);
-  }
-  const payload = JSON.parse((await boundedBody(response.body)).toString('utf8'));
   const notices = source.id === 'csia-notices';
+  const params = new URLSearchParams(source.parameters).toString();
+  if (!notices) url.search = params;
+  // These fixed domestic publisher endpoints fail at the proxy TLS handshake.
+  // Use the same direct, non-redirecting HTTPS transport as school directories.
+  const response = await new Promise((resolve, reject) => {
+    const request = https.request(url, {
+      method: source.method, agent: false, signal: AbortSignal.timeout(10000),
+      headers: notices ? { 'Content-Type':source.encoding, 'Content-Length':Buffer.byteLength(params) } : {},
+    }, resolve).once('error', reject);
+    request.end(notices ? params : undefined);
+  });
+  if (response.statusCode !== 200) {
+    response.destroy();
+    throw new Error('http_' + response.statusCode);
+  }
+  const payload = JSON.parse((await boundedBody(response)).toString('utf8'));
   const records = notices ? payload.data?.content : payload.result?.records;
   const ok = notices ? payload.code === 0 : payload.success === true && payload.code === 200;
   if (!ok || !Array.isArray(records) || !records.length) throw new Error('directory_unavailable');
@@ -103,7 +109,8 @@ async function refresh(source, state) {
   } catch (error) {
     state.failures++;
     state.next = Date.now() + Math.min(180, 5 * 2 ** Math.min(state.failures - 1, 6)) * MINUTE;
-    console.warn('[BloomTaxon] Directory refresh failed', source.id, error.name, new Date(state.next).toISOString());
+    console.warn('[BloomTaxon] Directory refresh failed', source.id, error.cause?.code || error.code ||
+      (/^http_\d{3}$/.test(error.message) ? error.message : error.name), new Date(state.next).toISOString());
   } finally {
     state.busy = false;
   }

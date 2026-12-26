@@ -39,7 +39,9 @@ async function main() {
   if (!result.ok) throw new Error('Ingest failed; HTTP ' + result.status);
   const receipt = await result.json();
   if (!['created', 'already_present'].includes(receipt.status)) throw new Error('Unexpected receipt');
-  const { status, key, producer_notice, research_mode, handover_acknowledged } = receipt;
-  process.stdout.write(JSON.stringify({ status, key, producer_notice, research_mode, handover_acknowledged }) + '\n');
+  const { status, key, producer_notice, research_mode, handover_acknowledged,
+    receipt_guide, source_recovery, directory_evidence, run_receipt } = receipt;
+  process.stdout.write(JSON.stringify({ status, key, producer_notice, research_mode, handover_acknowledged,
+    receipt_guide, source_recovery, directory_evidence, run_receipt }) + '\n');
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

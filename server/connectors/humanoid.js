@@ -167,7 +167,8 @@ class HumanoidConnector extends BaseConnector {
       signal?.throwIfAborted();
       const failures = (endpointState[source.url]?.failures || 0) + 1;
       const blocked = [401, 403, 429].includes(Number(err.upstreamStatus));
-      const hours = Math.min(blocked ? 24 : 6, (blocked ? 6 : 0.5) * 2 ** Math.min(failures - 1, 5));
+      const maxHours = source.streamId && Number(err.upstreamStatus) === 403 ? 6 : blocked ? 24 : 6;
+      const hours = Math.min(maxHours, (blocked ? 6 : 0.5) * 2 ** Math.min(failures - 1, 5));
       const state = { failures, error: err.message.slice(0, 240), error_class: classifyFetchError(err), http_status: err.upstreamStatus,
         next_retry_at: new Date(Date.now() + hours * 3600000).toISOString() };
       endpointState[source.url] = state;
@@ -192,7 +193,12 @@ class HumanoidConnector extends BaseConnector {
       if (!failure) {
         stats.requested = (stats.requested || 0) + 1;
         try {
-          const xml = await fetchURL(source.url, { signal });
+          const xml = await fetchURL(source.url, { signal, ...(source.streamId ? { maxBytes: MAX_BYTES } : {}) });
+          if (source.streamId && (!/<rss\b[^>]*>\s*<channel\b/i.test(xml)
+            || !/<link>\s*https?:\/\/(?:www\.)?therobotreport\.com\/?\s*<\/link>/i.test(xml)
+            || !/<item>[\s\S]*?<\/item>/i.test(xml))) {
+            throw new Error('Primary response lacks the publisher RSS channel or entries');
+          }
           items.push(...this._parseRSS(xml, dateStr, source.name));
           succeeded++;
           recovered(source);
@@ -202,24 +208,26 @@ class HumanoidConnector extends BaseConnector {
         }
       }
       // Keep the publisher's retry clock independent of the syndicated copy.
-      if (source.streamId && (failure.http_status === 403 || /^Upstream 403:/.test(failure.error))) {
+      if (source.streamId) {
         stats.requested = (stats.requested || 0) + 1;
+        const reason = failure.http_status || failure.error_class || 'invalid response';
         try {
           const url = 'https://cloud.feedly.com/v3/streams/contents?streamId='
-            + encodeURIComponent(source.streamId) + '&count=35';
+            + encodeURIComponent(source.streamId) + '&count=50';
           const deadline = Math.min(currentFetchDeadline() ?? Infinity, Date.now() + 12000);
           const body = await fetchURL(url, { signal, timeoutMs: 12000, deadline, maxBytes: MAX_BYTES });
           const articles = this._parseSyndicatedRSS(body, dateStr, source);
           items.push(...articles);
           const latest = articles.map(item => item.published_at).sort().at(-1);
           (stats.fallbacks ||= []).push({ source: source.name, via: 'feedly', items: articles.length,
-            latest_published_at: latest, primary_status: 403, next_retry_at: failure.next_retry_at });
-          console.log(`[${this.slug}] ${source.name}: ${articles.length} syndicated posts via Feedly (primary 403, latest ${latest})`);
+            latest_published_at: latest, primary_status: failure.http_status, primary_error: failure.error_class,
+            next_retry_at: failure.next_retry_at });
+          console.log(`[${this.slug}] ${source.name}: ${articles.length} syndicated posts via Feedly (primary ${reason}, latest ${latest}, retry ${failure.next_retry_at})`);
           succeeded++;
           continue;
         } catch (err) {
           signal?.throwIfAborted();
-          failure = { ...failure, error: 'Primary 403, Feedly: ' + err.message.slice(0, 180) };
+          failure = { ...failure, error: `Primary ${reason}, Feedly: ${err.message.slice(0, 180)}` };
         }
       }
       defer(source, failure);
@@ -284,15 +292,18 @@ class HumanoidConnector extends BaseConnector {
     if (feed.id !== source.streamId || !Array.isArray(feed.items)) throw new Error('Invalid syndication feed');
     const origin = new URL(source.url).origin;
     const items = [];
+    const now = Date.now();
+    let newest = 0;
     for (const article of feed.items) {
-      // Syndication may lag the primary feed. Replay a bounded week under
-      // publisher URLs so ingestion can deduplicate and retain original dates.
-      const age = Date.now() - article.published;
+      // Replay the recent archive under publisher URLs, with original dates.
+      // A stale archive cannot by itself establish healthy syndication.
+      const age = now - article.published;
       if (article.origin?.streamId !== source.streamId || !article.title?.trim()
-        || !Number.isFinite(article.published) || age < 0 || age > 7 * 24 * HOUR_MS) continue;
+        || !Number.isFinite(article.published) || age < 0 || age > 30 * 24 * HOUR_MS) continue;
       let link;
       try { link = new URL(article.alternate?.[0]?.href); } catch { continue; }
       if (link.origin !== origin || link.username || link.password || link.pathname === '/') continue;
+      newest = Math.max(newest, article.published);
       const summary = load(article.summary?.content || '');
       items.push({
         ...this.normalize({
@@ -304,7 +315,7 @@ class HumanoidConnector extends BaseConnector {
         digest_date: dateStr,
       });
     }
-    if (!items.length) throw new Error('No recent articles from the publisher');
+    if (!items.length || now - newest > 7 * 24 * HOUR_MS) throw new Error('No recent articles from the publisher');
     return items;
   }
 

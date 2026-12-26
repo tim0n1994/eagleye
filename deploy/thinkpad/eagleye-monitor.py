@@ -213,7 +213,9 @@ def database_metrics(db, valid):
           FROM recent r, json_each(r.rounds) f
           WHERE json_extract(f.value,'$.skipped_by') IS NULL
         )
-        SELECT a.slug,json_extract(b.value,'$.via') via,json_extract(b.value,'$.latest_published_at') latest
+        SELECT a.slug,json_extract(b.value,'$.via') via,json_extract(b.value,'$.latest_published_at') latest,
+               json_extract(b.value,'$.primary_status') primary_status,
+               json_extract(b.value,'$.next_retry_at') next_retry_at
           FROM attempts a JOIN sources s USING(slug),json_each(a.fallbacks) b
           WHERE a.attempt=1 AND s.is_active=1 AND json_extract(b.value,'$.via') IN ('crossref','feedly')
     """)]
@@ -250,17 +252,29 @@ def cloud_metrics(db):
              "https://aise.csia.org.cn/news": "aise-news",
              "https://www.rdfz.cn/xwzx/tzgg.htm": "rdfz-notices",
              "https://www.gse.pku.edu.cn/syxw/kyxx/index.htm": "pku-education"}
-    states = {}
-    for row in db.execute("SELECT report FROM bloomtaxon_cloud_runs ORDER BY finished_at DESC LIMIT 512"):
-        report = json.loads(row[0])
-        for url in report.get("failed_sources", []):
-            if url in known:
-                states.setdefault(known[url], "failed")
-        for check in report.get("source_checks", []):
-            if check["id"] in known.values():
-                states.setdefault(check["id"], check["status"])
-        if len(states) == len(known):
-            break
+    # A rolling count is historical. Only a strictly newer check of the
+    # same publisher can resolve a failure. Preserve unlabelled incidents.
+    states, recovered = {}, {}
+    unresolved = 0
+    for row in db.execute("""
+            SELECT report,finished_at,received_at >= (strftime('%s','now')-86400)*1000 AS recent
+            FROM bloomtaxon_cloud_runs ORDER BY finished_at DESC, received_at DESC LIMIT 512"""):
+        report = json.loads(row["report"])
+        checks = report.get("source_checks", [])
+        failures = {known.get(label, label) for label in report.get("failed_sources", [])}
+        failures.update(check["id"] for check in checks if check["status"] == "failed")
+        if row["recent"] and report["status"] != "ok" and (
+                not failures or any(recovered.get(key, 0) <= row["finished_at"] for key in failures)):
+            unresolved += 1
+        for key in failures:
+            if key in known.values():
+                states.setdefault(key, "failed")
+        for check in checks:
+            key = check["id"]
+            if key in known.values() and key not in failures and check["status"] == "ok" and check["listed"] > 0:
+                states.setdefault(key, "ok")
+                recovered.setdefault(key, row["finished_at"])
+    result["cloud_unresolved_24h"] = unresolved
     result["cloud_sources"] = states
     return result
 
@@ -277,7 +291,7 @@ def source_warnings(metrics, now):
     if "cloud_runs_24h" in metrics:
         if not metrics["cloud_runs_24h"]:
             warnings.append("cloud_no_reports_24h")
-        elif metrics["cloud_degraded_24h"]:
+        elif metrics["cloud_unresolved_24h"]:
             warnings.append("cloud_degraded_24h")
         if metrics["cloud_last_event"] and now - epoch(metrics["cloud_last_event"]) >= 72 * 3600:
             warnings.append("cloud_no_events_72h")
