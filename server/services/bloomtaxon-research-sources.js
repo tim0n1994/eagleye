@@ -264,4 +264,4 @@ function extractPdfDetail(buffer) {
   });
 }
 
-module.exports = { catalog, fetchDocuments, findCandidates, extractArticle, extractPdfDetail, dayFrom, normalize, rank, opportunityFocus };
+module.exports = { catalog, indexEntries, fetchDocuments, findCandidates, extractArticle, extractPdfDetail, dayFrom, normalize, rank, opportunityFocus };

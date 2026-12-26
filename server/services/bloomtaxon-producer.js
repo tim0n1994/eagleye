@@ -2,6 +2,13 @@
 
 const { catalog } = require('./bloomtaxon-research-sources');
 
+const receiptGuide = {
+  version: 'review-v1',
+  zero_reason: 'When run.new_events is zero, report the actual reason in run.zero_reason. Use unchanged, duplicate, out_of_scope, insufficient_evidence, digest_only, unavailable or mixed. Do not infer success from an unreadable list.',
+  school: '人大附中通知公告使用 https://www.rdfz.cn/xwzx/tzgg.htm (rdfz-notices)，北京大学教育学院科研信息使用 https://www.gse.pku.edu.cn/syxw/kyxx/index.htm (pku-education)。实际核查时随 run.source_checks 回报。证书链不完整时保留游标，使用 directory_evidence 的同源链接复核，勿跳过证书验证。',
+  digest: '晨报首次引用、且有原文支撑的新判断，请随晨报附 findings。已有项目沿用 event_id 更新。历史对照和课堂案例可标 benchmark，不计为新快讯。',
+};
+
 const sourceRecovery = {
   version: 'csia-directory-v1',
   instructions: '两处目录通过 JavaScript 加载。请在现有巡查中使用以下公开列表，仅从原文核实实质变化；按发布时间倒序翻页，直至上次成功游标（首次补查到北京时间 2026-12-22）。仅在列表成功读取且相关详情核实后推进该来源游标；超时或错误保留进度，按来源退避并在下次到期重试。只在实际检查时随 run.source_checks 回传每个来源的结果。保留零新增与失败的区别。',
@@ -32,6 +39,7 @@ function contract() {
     scope: '快讯任务负责原文核查、证据摘录、语义去重和实质变化。政策、注册、场地与校方合作每 3 小时，试点、资助、境内竞品与伙伴每 6 小时，境外产品和研究每天。延续重要快讯的现有投递节奏。北京时间 09:00 的 PDF 晨报复用已核实记录，缺口才补查。不要重复发快讯，不修改其他任务。使用云端持久记录共享游标和证据。',
     public_directories: catalog({}).map(({label,url,focus}) => ({label,url,focus})),
     source_recovery: sourceRecovery,
+    receipt_guide: receiptGuide,
     findings: {
       array: 'Optional 1-8 cards. Omit if empty. Group all changes to the same event under one stable event_id. Keep the existing alert key per distinct change. For retries use the same key, run_id or PDF day and original payload.',
       required: {
@@ -56,4 +64,4 @@ function contract() {
   };
 }
 
-module.exports = { notice, contract, sourceRecovery };
+module.exports = { notice, contract, sourceRecovery, receiptGuide };

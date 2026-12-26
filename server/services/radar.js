@@ -8,9 +8,14 @@ const { getDBPath } = require('../config');
 // of cold page reads for either. The last computed response is kept next to the
 // database so that a restart serves it at once while the worker refreshes.
 const SNAPSHOT_MAX_AGE_MS = 24 * 3600000;
+const KG_STALE_MS = 5 * 60000;
+const KG_BACKGROUND_REFRESH_MS = 2 * 3600000;
+const KG_RETRY_MS = 15000;
 // A view restores only a response of its own shape, never a truncated file.
 const SNAPSHOT_VIEWS = new Map([
-  ['kg-metrics', data => Boolean(data.tables) && Array.isArray(data.coverage_by_source)],
+  ['kg-metrics', data => Number.isInteger(data.tables?.information_items)
+    && Array.isArray(data.coverage_by_source) && Array.isArray(data.vector_models)
+    && Array.isArray(data.recent_runs) && Number.isInteger(data.workload?.eligible)],
   ['stats', data => Number.isInteger(data.total_items) && Array.isArray(data.connectors)],
 ]);
 function snapshotFile(view) { return getDBPath() + '.' + view + '.json'; }
@@ -20,8 +25,12 @@ function loadSnapshot(view) {
   try {
     const data = JSON.parse(fs.readFileSync(snapshotFile(view), 'utf8'));
     const at = Date.parse(data.computed_at || '');
-    return Number.isFinite(at) && isShape(data) ? { data, at } : null;
-  } catch { return null; }
+    if (Number.isFinite(at) && at <= Date.now() && isShape(data)) return { data, at };
+    console.warn('[analytics snapshot] invalid contents', { view });
+  } catch (error) {
+    console.warn('[analytics snapshot] unavailable', { view, reason: error.code || error.name });
+  }
+  return null;
 }
 function saveSnapshot(view, data) {
   const file = snapshotFile(view);
@@ -51,15 +60,16 @@ function createReader(READ_TIMEOUT_MS) {
   // must not make readers wait behind it, even when the worker snapshot expired.
   const responses = new Map();
   const restored = new Set();
+  let kgRetryAt = 0;
   const MAX_RESPONSES = 48;
   const MAX_STALE_MS = 10 * 60000;
   function cacheTTL(query) { return ['stats', 'quality', 'kg-metrics'].includes(query.view) ? 60000 : 300000; }
-  function maxAge(query) { return query.view === 'kg-metrics' ? 5 * 60000 : MAX_STALE_MS; }
   function failure(message,status = 503) { return Object.assign(new Error(message),{status}); }
   function remember(key, query, data) {
     // Subscription list is part of the key; private responses never share a key
     // across differing interests. Nothing private is cached in the worker.
     if (query.view === 'following') return;
+    if (query.view === 'kg-metrics') kgRetryAt = 0;
     responses.delete(key);
     if (responses.size >= MAX_RESPONSES) responses.delete(responses.keys().next().value);
     const generated = Date.parse(data.computed_at || data.meta?.generated_at || '');
@@ -179,7 +189,7 @@ function createReader(READ_TIMEOUT_MS) {
       // A restored snapshot is never such an answer: its refresh must reach
       // the worker even while the snapshot itself is inside the fresh window.
       const entry = responses.get(task.key);
-      if (entry && !entry.boot && Date.now() - entry.at < maxAge(task.query)) {
+      if (task.query.view !== 'kg-metrics' && entry && !entry.boot && Date.now() - entry.at < MAX_STALE_MS) {
         drop(id);
         task.resolve(entry.data);
         continue;
@@ -236,17 +246,29 @@ function createReader(READ_TIMEOUT_MS) {
     if (!entry && SNAPSHOT_VIEWS.has(query.view) && !restored.has(key)) {
       restored.add(key);
       const saved = loadSnapshot(query.view);
-      if (saved && Date.now() - saved.at < SNAPSHOT_MAX_AGE_MS) {
+      if (saved && (query.view === 'kg-metrics' || Date.now() - saved.at < SNAPSHOT_MAX_AGE_MS)) {
         responses.set(key, { data: saved.data, at: saved.at, retryAt: 0, boot: true });
         console.log('[analytics snapshot] restored', { view: query.view, age_ms: Date.now() - saved.at });
       }
     }
     entry = responses.get(key);
-    // KG metrics and stats are dashboard reads: the last result is served while
-    // it is refreshed. Nothing schedules from recent_runs or kg_workload (the
-    // drainer reads the workload file itself), so a stale success cannot drive
-    // any work.
-    if (entry && Date.now() - entry.at < maxAge(query)) {
+    if (query.view === 'kg-metrics') {
+      const now = Date.now();
+      const age = entry ? now - entry.at : Infinity;
+      const refreshDue = age >= refreshAfterMs || kgRetryAt > 0;
+      if (refreshDue && now >= kgRetryAt && !flights.has(key) && activeId === null) {
+        kgRetryAt = 0;
+        refresh(query, key, true).catch(error => {
+          kgRetryAt = Date.now() + KG_RETRY_MS;
+          console.warn('[analytics refresh]', { view: query.view, error: error.message });
+        });
+      }
+      // Keep the last real census available through restarts and failed scans.
+      // An empty store has no numbers to publish until the worker finishes.
+      if (!entry && now < kgRetryAt && !low) return Promise.reject(failure('Graph metrics refresh failed'));
+      return Promise.resolve(entry ? { ...entry.data, stale: age >= KG_STALE_MS } : null);
+    }
+    if (entry && Date.now() - entry.at < MAX_STALE_MS) {
       responses.delete(key);
       responses.set(key, entry);
       if (Date.now() - entry.at >= refreshAfterMs && Date.now() >= entry.retryAt) {
@@ -290,12 +312,12 @@ function startRadar() {
     blockedUntil = Date.now() + 5 * 60000;
     console.warn('[analytics warmup]', label, error.message);
   });
-  // Cold views cost seconds. Warm KG metrics once on their own reader, then
-  // keep discover and stats fresh on the 30 s tick (each refreshes every 5 min).
+  // KG refreshes on its own reader even if the shared reader is backing off.
   // A restored snapshot is refreshed at once instead of waiting for a reader.
   warm({ view: 'kg-metrics' }, 'kg-metrics', 0);
   let discover = true;
   const tick = () => {
+    warm({ view: 'kg-metrics' }, 'kg-metrics', KG_BACKGROUND_REFRESH_MS);
     if (Date.now() < blockedUntil) return;
     const query = discover
       ? { date: require('./date-contract').todayDigestDate(), days: 7, offset: 0, view: 'discover', topic: '', entity: '', industry: '', kind: 'entity', sort: 'recent' }

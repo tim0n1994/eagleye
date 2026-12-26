@@ -235,6 +235,8 @@ def database_metrics(db, valid):
 def cloud_metrics(db):
     row = db.execute("""
         SELECT count(*) AS cloud_runs_24h,
+               count(*) FILTER (WHERE json_extract(report,'$.new_events')=0
+                 AND json_extract(report,'$.zero_reason') IS NULL) AS cloud_unexplained_24h,
                count(*) FILTER (WHERE status!='ok') AS cloud_degraded_24h
         FROM bloomtaxon_cloud_runs WHERE received_at >= (strftime('%s','now')-86400)*1000
     """).fetchone()
@@ -245,7 +247,9 @@ def cloud_metrics(db):
     """).fetchone()[0]
     # A successful check of an unrelated directory cannot clear a specific failure.
     known = {"https://www.csia.org.cn/front/branch/10": "csia-notices",
-             "https://aise.csia.org.cn/news": "aise-news"}
+             "https://aise.csia.org.cn/news": "aise-news",
+             "https://www.rdfz.cn/xwzx/tzgg.htm": "rdfz-notices",
+             "https://www.gse.pku.edu.cn/syxw/kyxx/index.htm": "pku-education"}
     states = {}
     for row in db.execute("SELECT report FROM bloomtaxon_cloud_runs ORDER BY finished_at DESC LIMIT 512"):
         report = json.loads(row[0])
@@ -305,6 +309,15 @@ def collect(cfg, previous_issues=()):
             if issue in previous_issues:
                 faults.append(issue)
     metrics["free_gib"] = round(shutil.disk_usage(Path(cfg["DB"]).parent).free / 2**30, 2)
+    try:
+        file = Path(str(cfg["DB"]) + ".kg-metrics.json")
+        if file.stat().st_size > 2 * 1024 * 1024:
+            raise ValueError("Oversized snapshot")
+        metrics["kg_snapshot_at"] = json.loads(file.read_text())["computed_at"]
+        if epoch(metrics["kg_snapshot_at"]) > time.time() + 300:
+            raise ValueError("Future snapshot")
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        metrics["kg_snapshot_at"] = None
     pid = int(unit_property("argus-eagleye.service", "MainPID") or 0)
     # Read only the flags used by the monitor. Never persist the environment.
     environment = Path("/proc", str(pid), "environ").read_bytes().split(b"\0") if pid else []
@@ -354,6 +367,9 @@ def evaluate(metrics, previous, now, fire_floor):
         return now - epoch(value)
     if metrics["free_gib"] < 10:
         issues.append("disk_free_below_10gib")
+    # Allow a missed two-hour periodic refresh and the next retry.
+    if "kg_snapshot_at" in metrics and age(metrics["kg_snapshot_at"]) > 5 * 3600:
+        issues.append("kg_snapshot_stale")
     independent = metrics.get("independent_collection", False)
     if independent:
         if not metrics.get("scheduler_enabled"):
