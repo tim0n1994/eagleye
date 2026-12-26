@@ -55,6 +55,8 @@ node scripts/arxiv-editorial.js pack --dir /path/to/editions/YYYY-MM-DD/成稿 -
 
 日程可用 [systemd 用户服务](../deploy/thinkpad/eagleye-arxiv-editorial.service) 与 [定时器](../deploy/thinkpad/eagleye-arxiv-editorial.timer)。服务通过 `~/.local/share/eagleye/arxiv-editorial-runtime/current` 软链指向与主站相同的 `main` release 执行锁定版本，每日美西时间 07:30 检查，成功产出后保留该期。服务失败后间隔两分钟补跑，三小时内最多启动两次。鉴权失败等终止错误直接退出。使用 `journalctl --user -u eagleye-arxiv-editorial.service` 查看主稿和社交稿各自的尝试、校验和恢复记录。
 
-生产定时稿的每次生成与重试都请求开启思考，申请 32,000 个输出 token，网关请求超时为 530 秒，客户端为 550 秒。日志中 `reasoning` 为 `observed` 表示回复携带思考内容或上游报告了正数推理 token。值为 `unreported` 表示该次响应缺少可确认思考的证据。
+定时稿申请 32,000 个输出 token，网关请求超时为 530 秒，客户端为 550 秒。主稿的思考预算为 8,192，社交稿和单卡修订默认使用 2,048。社交稿输出截断后，下一次请求使用精简模式（日志标记 `mode: compact`），仅提供主稿标题、摘要及已核对的证据判读，申请低推理强度和 JSON 输出。日志中 `reasoning` 为 `observed` 表示回复携带思考内容或上游报告了正数推理 token，`unreported` 表示缺少可确认思考的证据。
+
+社交稿的检查点独立保存重试反馈和可修复的草稿。图卡正文超过 155 字符时，仅重写对应正文，每张修订后保存，再校验完整稿件。补跑缺稿时使用 `daily --date YYYY-MM-DD` 和原期次的 `--out` 根目录，先确认该期已有候选清单，避免用当前 48 小时的候选替代历史选题。
 
 沿用 [htmlparser2](https://github.com/fb55/htmlparser2) 与 [css-select](https://github.com/fb55/css-select) 在大小、节点数和嵌套深度上限内抽取 HTML，[Poppler](https://poppler.freedesktop.org/) 读取 PDF，[twitter-text](https://github.com/twitter/twitter-text) 验证标准 X 帖计权长度，[resvg-js](https://github.com/thx/resvg-js) 和 [JSZip](https://github.com/Stuk/jszip) 绘制并打包，已有生产站的创作工作区和账号数据由原服务管理。
