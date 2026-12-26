@@ -306,6 +306,7 @@ async function handleBloomTaxon(req, res, parsed, options = {}) {
     if (result.research_mode === 'external' && observation.run) {
       result.directory_evidence = directorySnapshot(producer.sourceRecovery.sources);
       if (!observation.run.source_checks?.length) result.source_recovery = producer.sourceRecovery;
+      if (observation.run.new_events === 0 && !observation.run.zero_reason) result.receipt_guide = producer.receiptGuide;
     }
     result.handover_acknowledged = cloud.acknowledged(conn);
     console.info('[BloomTaxon] Cloud delivery', result.status, 'cards', observation.findings.length,

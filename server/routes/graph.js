@@ -91,9 +91,16 @@ function register(routes) {
   routes['/api/kg/metrics'] = async (_req, res) => {
     try {
       const metrics = await require('../services/radar').readRadar({ view: 'kg-metrics' });
+      if (!metrics) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Retry-After', '15');
+        return sendJSON(res, 202, { status: 'pending', retry_after_seconds: 15 });
+      }
       sendJSON(res, 200, { status: 'ok', ...metrics });
     } catch (error) {
       console.error('[kg-metrics]', error.message);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Retry-After', '15');
       sendError(res, 503, 'Graph metrics temporarily unavailable');
     }
   };

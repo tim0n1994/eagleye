@@ -39,6 +39,37 @@ function acknowledged(db) {
   return !!db.prepare('SELECT 1 FROM bloomtaxon_cloud_runs WHERE handover=1 LIMIT 1').get();
 }
 
+// Keep a check's actual receipt even when the newest run covered other sources.
+// An absent reason on a legacy receipt is unknown, never evidence of filtering.
+function receiptHistory(db, now) {
+  const first = beijingDay(now - 3 * DAY);
+  const since = Date.parse(first + 'T00:00:00+08:00');
+  const days = new Map();
+  const sources = new Map();
+  const rows = db.prepare('SELECT run_id,finished_at,received_at,report FROM bloomtaxon_cloud_runs '
+    + 'WHERE finished_at>=? ORDER BY finished_at DESC,received_at DESC LIMIT 512').all(since);
+  for (const row of rows) {
+    const run = JSON.parse(row.report);
+    const day = beijingDay(row.finished_at);
+    if (!days.has(day)) days.set(day, { day, runs:0, partial:0, failed:0, new_events:0, zero_reasons:{} });
+    const counts = days.get(day);
+    counts.runs++;
+    if (run.status === 'failed' || run.status === 'partial') counts[run.status]++;
+    counts.new_events += run.new_events;
+    if (!run.new_events) {
+      const reason = run.zero_reason || 'unreported';
+      counts.zero_reasons[reason] = (counts.zero_reasons[reason] || 0) + 1;
+    }
+    for (const check of run.source_checks || []) {
+      if (!sources.has(check.id)) {
+        sources.set(check.id, { ...check, run_id:row.run_id,
+          finished_at:row.finished_at, received_at:row.received_at });
+      }
+    }
+  }
+  return { days:[...days.values()], source_checks:[...sources.values()], capped:rows.length === 512 };
+}
+
 function status(db, now) {
   const row = db.prepare('SELECT report FROM bloomtaxon_cloud_runs ORDER BY finished_at DESC LIMIT 1').get();
   const run = row ? JSON.parse(row.report) : null;
@@ -51,17 +82,23 @@ function status(db, now) {
   const delivered = db.prepare('SELECT 1 FROM bloomtaxon_digest_pdf WHERE event_key=?').get('digest:' + due);
   return { last_alert_at: Date.parse(received.get('alert')?.received_at) || null,
     last_digest_at: Date.parse(received.get('digest')?.received_at) || null, last_success_at:success, run,
-    acknowledged:acknowledged(db), stale: !!run && (!success || now - success > 4 * HOUR), digest_due: !delivered };
+    acknowledged:acknowledged(db), stale: !!run && (!success || now - success > 4 * HOUR), digest_due: !delivered,
+    receipts:receiptHistory(db,now) };
 }
 
 // An older delivery arriving late must not reopen a superseded or closed opportunity.
 function observations(db, today, now) {
   const version = 'NOT EXISTS (SELECT 1 FROM bloomtaxon_cloud_findings v WHERE v.event_id=f.event_id '
     + 'AND (v.day,v.observed_at,v.received_at,v.rowid)>(f.day,f.observed_at,f.received_at,f.rowid))';
-  const latest = db.prepare('SELECT day FROM bloomtaxon_cloud_findings ORDER BY day DESC LIMIT 1').get();
+  // Local evidence reviews must not advance the latest Sage delivery.
+  const latest = db.prepare("SELECT day FROM bloomtaxon_cloud_findings WHERE delivery_key NOT LIKE 'review:%' ORDER BY day DESC LIMIT 1").get();
   const cards = latest ? db.prepare("SELECT record FROM bloomtaxon_cloud_findings f WHERE f.day=? AND "
+    + "f.delivery_key NOT LIKE 'review:%' AND "
     + version + " AND json_extract(record,'$.opportunity') IS NULL AND COALESCE(json_extract(record,'$.change_type'),'')!='closed' "
     + 'ORDER BY observed_at DESC, received_at DESC LIMIT 12').all(latest.day).map(row => JSON.parse(row.record)) : [];
+  const reviews = db.prepare("SELECT record FROM bloomtaxon_cloud_findings f WHERE f.delivery_key LIKE 'review:%' "
+    + 'AND f.day>=? AND ' + version + ' ORDER BY day DESC,observed_at DESC LIMIT 12')
+    .all(beijingDay(now - 6 * DAY)).map(row => JSON.parse(row.record));
   const rows = db.prepare('SELECT record FROM bloomtaxon_cloud_findings f WHERE '
     + "json_extract(record,'$.opportunity') IS NOT NULL AND " + version
     + ' ORDER BY day DESC,observed_at DESC LIMIT 120').all().map(row => JSON.parse(row.record));
@@ -72,17 +109,17 @@ function observations(db, today, now) {
     .filter(item => !item.sources.some(source => cloudUrls.has(source.url)))
     .map(item => ({ subject_key:'local:' + item.sources[0].url, item }));
   return {
-    report: latest ? { origin:'external', day:latest.day, findings:cards } : null,
+    report: latest ? { origin:'external', day:latest.day, findings:cards } : null, reviews,
     opportunities: currentOpportunities([...cloud,...previous],today,now),
   };
 }
 
 function workspace(db, now) {
-  const { report, opportunities } = observations(db,beijingDay(now),now);
+  const { report, opportunities, reviews } = observations(db,beijingDay(now),now);
   const editions = db.prepare("SELECT day,entry_count,pdf IS NOT NULL AS has_pdf FROM bloomtaxon_research_editions "
     + "WHERE mode='shadow' AND pdf IS NOT NULL ORDER BY day DESC LIMIT 7").all();
   return { mode:'external', cloud:status(db,now), opportunities, editions,
-    ecosystem:report ? {report} : latest(db), findings:[], topics:[] };
+    ecosystem:report ? {report} : latest(db), findings:reviews, topics:[] };
 }
 
 function researchContext(db, now) {

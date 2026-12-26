@@ -9,7 +9,7 @@ const MAX_BYTES = 65536;
 const MAX_AGE_SECONDS = 90 * 60;
 const COUNTERS = ['items_total', 'items_24h', 'valid_items_24h', 'summaries_total',
   'enrich_pending', 'enrich_exhausted_24h', 'outbox_pending', 'kg_pending',
-  'active_jobs', 'jobs_stuck_6h', 'pipeline_failed_stages', 'cloud_runs_24h', 'cloud_degraded_24h',
+  'active_jobs', 'jobs_stuck_6h', 'pipeline_failed_stages', 'cloud_runs_24h', 'cloud_degraded_24h', 'cloud_unexplained_24h',
   'for_you_items', 'for_you_scored', 'for_you_pending', 'for_you_returned'];
 const WORKLOAD_COUNTS = ['eligible', 'missing_features', 'missing_embeddings', 'missing_topic_vectors',
   'missing_dynamic_assignments', 'missing_topics', 'pending', 'ready'];
@@ -17,7 +17,7 @@ const SIMPLE_ISSUES = new Set(['disk_free_below_10gib', 'pipeline_no_completion_
   'collection_scheduler_disabled', 'collection_widespread_failure', 'digest_no_completion_36h',
   'pipeline_incomplete', 'pipeline_failed_without_successful_resume', 'no_new_items_48h',
   'outbox_undispatched_2h', 'jobs_stuck_6h', 'enrich_backlog_stalled_6h',
-  'kg_backlog_stalled_6h', 'kg_workload_unavailable', 'snapshot_not_masked', 'snapshot_timer_active',
+  'kg_backlog_stalled_6h', 'kg_workload_unavailable', 'kg_snapshot_stale', 'snapshot_not_masked', 'snapshot_timer_active',
   'snapshot_state_unknown', 'authenticated_health_failed', 'monitor_state_unreadable',
   'for_you_api_failed', 'for_you_metrics_unavailable', 'for_you_ranked_feed_unavailable', 'for_you_empty_with_scores',
   'for_you_backfill_failed_twice', 'for_you_backlog_stalled_2h']);
@@ -127,7 +127,7 @@ function readRuntimeMonitor({ file = process.env.EAGLEYE_MCP_MONITOR_PATH, now =
   const free = state.metrics.free_gib;
   if (Number.isFinite(free) && free >= 0) metrics.free_gib = Math.round(free * 100) / 100;
   for (const key of ['pipeline_completed_at', 'pipeline_failed_at', 'latest_item', 'outbox_oldest',
-    'for_you_latest_score_at', 'for_you_last_backfill_at', 'cloud_last_event']) {
+    'for_you_latest_score_at', 'for_you_last_backfill_at', 'cloud_last_event', 'kg_snapshot_at']) {
     metrics[key] = timestamp(state.metrics[key]);
   }
   if (typeof state.metrics.pipeline_stages_complete === 'boolean') {
