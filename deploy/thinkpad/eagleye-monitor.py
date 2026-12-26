@@ -200,14 +200,17 @@ def database_metrics(db, valid):
     # A successful retry on the primary clears the warning. Skipped rounds do not.
     metrics["collection_fallbacks"] = [dict(r) for r in db.execute("""
         WITH recent AS (
-          SELECT result, completed_at, rowid AS job_row FROM background_jobs WHERE job_type IN ('fetch-all','fetch-source')
+          SELECT CASE WHEN job_type='fetch-source' THEN json_array(json(result))
+                      ELSE json_extract(result,'$.fetch') END AS rounds,
+                 completed_at, rowid AS job_row
+          FROM background_jobs WHERE job_type IN ('fetch-all','fetch-source')
             AND status IN ('completed','failed') AND json_valid(result)
             AND completed_at >= datetime('now','-3 days') ORDER BY completed_at DESC, rowid DESC LIMIT 512
         ), attempts AS (
           SELECT json_extract(f.value,'$.source') slug, json_extract(f.value,'$.fallbacks') fallbacks,
                  row_number() OVER (PARTITION BY json_extract(f.value,'$.source')
                                     ORDER BY r.completed_at DESC, r.job_row DESC) attempt
-          FROM recent r, json_each(r.result,'$.fetch') f
+          FROM recent r, json_each(r.rounds) f
           WHERE json_extract(f.value,'$.skipped_by') IS NULL
         )
         SELECT a.slug,json_extract(b.value,'$.via') via,json_extract(b.value,'$.latest_published_at') latest
