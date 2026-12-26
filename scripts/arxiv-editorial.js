@@ -21,8 +21,8 @@ async function atomicFile(filepath, data) {
   try { await fs.rename(temp, filepath); } finally { await fs.unlink(temp).catch(() => {}); }
 }
 
-function dailyArticleCheckpoint(dir) {
-  const file = path.join(dir, '.daily-article.json');
+function dailyCheckpoint(dir, stage = 'article') {
+  const file = path.join(dir, '.daily-' + stage + '.json');
   return {
     async load(key, validate) {
       let content;
@@ -144,7 +144,8 @@ async function main() {
   if (!papers.length || papers.length > 3 || papers.some(p => !p)) throw new Error('请从该期候选里指定 1–3 个 arXiv ID');
   const angle = values.angle ?? (values['angle-file'] ? await fs.readFile(values['angle-file'], 'utf8') : '');
   if (angle.length > 2000) throw new Error('作者观察最多 2000 字');
-  const edition = await composeEdition(papers, { angle, auto, checkpoint: auto ? dailyArticleCheckpoint(dir) : null,
+  const edition = await composeEdition(papers, { angle, auto, checkpoint: auto ? dailyCheckpoint(dir) : null,
+    socialCheckpoint: auto ? dailyCheckpoint(dir, 'social') : null,
     onStatus: status => console.log('arXiv 写稿', JSON.stringify(status)) });
   if (!edition) { console.log('候选暂缺可回查的正文证据，保留选题清单供审阅'); return; }
   const temp = await fs.mkdtemp(path.join(dir, '.draft-'));

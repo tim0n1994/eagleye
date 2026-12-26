@@ -4,6 +4,7 @@ const auth = require('../services/auth');
 const { MAX_ENCODED_BYTES, decodePdf, validatePdf } = require('../services/bloomtaxon-pdf');
 const cloud = require('../services/bloomtaxon-cloud');
 const producer = require('../services/bloomtaxon-producer');
+const { directorySnapshot } = require('../services/bloomtaxon-directory-cache');
 const weekly = require('../services/bloomtaxon-weekly');
 const { normalizeResearch } = require('../services/bloomtaxon-cloud-input');
 const topics = require('../services/bloomtaxon-topics');
@@ -302,6 +303,10 @@ async function handleBloomTaxon(req, res, parsed, options = {}) {
   }
   if (observation.run || observation.findings.length) {
     result.research_mode = topics.mode(env);
+    if (result.research_mode === 'external' && observation.run) {
+      result.directory_evidence = directorySnapshot(producer.sourceRecovery.sources);
+      if (!observation.run.source_checks?.length) result.source_recovery = producer.sourceRecovery;
+    }
     result.handover_acknowledged = cloud.acknowledged(conn);
     console.info('[BloomTaxon] Cloud delivery', result.status, 'cards', observation.findings.length,
       'run', observation.run?.status || 'none', 'mode', result.research_mode);

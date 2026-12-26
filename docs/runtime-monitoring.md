@@ -21,3 +21,16 @@ No configured notifier or successful future delivery is implied by this reader.
 This bridge is read-only. It does not fetch data, change production settings,
 restart services, copy the database, or enable backups. Monitoring a disabled
 snapshot policy never requires enabling a daily full database backup.
+
+With independent collection, individual fetch errors, three consecutive
+failures and active fallback channels appear in warnings. Failed checks that
+affect at least half of enabled sources (minimum three hard failures) raise
+an issue. Overdue scheduling and missing core feeds retain their own alarms.
+The monitor exits nonzero for issues and records changes to both lists in
+changes.jsonl. MCP reports degraded for either list and removes source names.
+
+External BloomTaxon reports distinguish a quiet 72 hours from an absence of
+reports for 24 hours. A named directory failure needs a successful check of
+that directory to clear. A successful delivery about another source does not
+confirm recovery. The directory evidence in writer receipts is advisory and
+does not create alerts or findings.

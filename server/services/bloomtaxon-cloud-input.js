@@ -119,11 +119,22 @@ function normalizeRun(entry, now) {
   const status = choice(input.status, 'status', ['ok','partial','failed']);
   const failedSources = input.failed_sources === undefined ? []
     : list(input.failed_sources, 'failed_sources', 0, 64).map(label => text(label, 'failed_sources', 120));
+  const checks = input.source_checks === undefined ? undefined :
+    list(input.source_checks, 'source_checks', 0, 2).map(entry => {
+      const check = object(entry, 'source_check');
+      return { id: choice(check.id, 'source_check.id', ['csia-notices', 'aise-news']),
+        status: choice(check.status, 'source_check.status', ['ok', 'failed']),
+        listed: count(check.listed, 'source_check.listed'),
+        latest_date: check.latest_date === undefined ? undefined : calendarDay(check.latest_date, 'source_check.latest_date') };
+    });
+  if (checks && (new Set(checks.map(check => check.id)).size !== checks.length ||
+      (status === 'ok' && checks.some(check => check.status === 'failed')))) invalid('source_checks');
   if (status === 'ok' && failedSources.length) invalid('failed_sources');
   if (input.handover !== undefined && (input.handover !== 'sage-v1' || status !== 'ok'
     || !input.sources_checked || finished < now - 4 * 3600_000)) invalid('handover');
   return { run_id: id(input.run_id, 'run_id'), status, finished_at: finished,
     handover: input.handover,
+    source_checks: checks,
     sources_checked: count(input.sources_checked, 'sources_checked'), failed_sources: failedSources,
     new_events: count(input.new_events, 'new_events') };
 }

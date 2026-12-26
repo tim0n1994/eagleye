@@ -208,12 +208,13 @@ class HumanoidConnector extends BaseConnector {
           const url = 'https://cloud.feedly.com/v3/streams/contents?streamId='
             + encodeURIComponent(source.streamId) + '&count=35';
           const deadline = Math.min(currentFetchDeadline() ?? Infinity, Date.now() + 12000);
-          const body = await fetchURL(url, { signal, timeoutMs: 12000, deadline });
+          const body = await fetchURL(url, { signal, timeoutMs: 12000, deadline, maxBytes: MAX_BYTES });
           const articles = this._parseSyndicatedRSS(body, dateStr, source);
           items.push(...articles);
+          const latest = articles.map(item => item.published_at).sort().at(-1);
           (stats.fallbacks ||= []).push({ source: source.name, via: 'feedly', items: articles.length,
-            primary_status: 403, next_retry_at: failure.next_retry_at });
-          console.log(`[${this.slug}] ${source.name}: ${articles.length} syndicated posts via Feedly (primary 403)`);
+            latest_published_at: latest, primary_status: 403, next_retry_at: failure.next_retry_at });
+          console.log(`[${this.slug}] ${source.name}: ${articles.length} syndicated posts via Feedly (primary 403, latest ${latest})`);
           succeeded++;
           continue;
         } catch (err) {
@@ -284,8 +285,11 @@ class HumanoidConnector extends BaseConnector {
     const origin = new URL(source.url).origin;
     const items = [];
     for (const article of feed.items) {
+      // Syndication may lag the primary feed. Replay a bounded week under
+      // publisher URLs so ingestion can deduplicate and retain original dates.
+      const age = Date.now() - article.published;
       if (article.origin?.streamId !== source.streamId || !article.title?.trim()
-        || !Number.isFinite(article.published) || !isWithinFetchWindow(article.published)) continue;
+        || !Number.isFinite(article.published) || age < 0 || age > 7 * 24 * HOUR_MS) continue;
       let link;
       try { link = new URL(article.alternate?.[0]?.href); } catch { continue; }
       if (link.origin !== origin || link.username || link.password || link.pathname === '/') continue;
