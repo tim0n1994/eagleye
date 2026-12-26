@@ -2,6 +2,21 @@
 
 const { catalog } = require('./bloomtaxon-research-sources');
 
+const sourceRecovery = {
+  version: 'csia-directory-v1',
+  instructions: '两处目录通过 JavaScript 加载。请在现有巡查中使用以下公开列表，仅从原文核实实质变化；按发布时间倒序翻页，直至上次成功游标（首次补查到北京时间 2026-12-22）。仅在列表成功读取且相关详情核实后推进该来源游标；超时或错误保留进度，按来源退避并在下次到期重试。只在实际检查时随 run.source_checks 回传每个来源的结果。保留零新增与失败的区别。',
+  sources: [
+    { id: 'csia-notices', directory: 'https://www.csia.org.cn/front/branch/10',
+      method: 'POST', endpoint: 'https://www.csia.org.cn/content/list',
+      encoding: 'application/x-www-form-urlencoded', parameters: { categoryId: 10, pageNo: 1 },
+      success: 'code === 0', records: 'data.content', date: 'createTime', article: 'https://www.csia.org.cn/content/{id}.html' },
+    { id: 'aise-news', directory: 'https://aise.csia.org.cn/news',
+      method: 'GET', endpoint: 'https://aise.csia.org.cn/aise-api/c/news/list',
+      parameters: { pageNo: 1, pageSize: 10 }, success: 'success === true && code === 200',
+      records: 'result.records', date: 'publishTime', article: 'https://aise.csia.org.cn/newsDetail/{id}' },
+  ],
+};
+
 // Static coordination for the existing private writer. Never include reader data or credentials.
 const notice = {
   to: 'Sage',
@@ -16,6 +31,7 @@ function contract() {
     method: 'Continue posting alerts and PDF digests with the existing private tool. Include optional findings on either. For a check without a feed entry, POST JSON with kind=run and run to /api/bloomtaxon/ingest. A standalone run can also carry findings. Maximum non-PDF request is 64 KiB.',
     scope: '快讯任务负责原文核查、证据摘录、语义去重和实质变化。政策、注册、场地与校方合作每 3 小时，试点、资助、境内竞品与伙伴每 6 小时，境外产品和研究每天。延续重要快讯的现有投递节奏。北京时间 09:00 的 PDF 晨报复用已核实记录，缺口才补查。不要重复发快讯，不修改其他任务。使用云端持久记录共享游标和证据。',
     public_directories: catalog({}).map(({label,url,focus}) => ({label,url,focus})),
+    source_recovery: sourceRecovery,
     findings: {
       array: 'Optional 1-8 cards. Omit if empty. Group all changes to the same event under one stable event_id. Keep the existing alert key per distinct change. For retries use the same key, run_id or PDF day and original payload.',
       required: {
@@ -33,10 +49,11 @@ function contract() {
     run: {
       required: { run_id:'Unique per check, 1-128 printable ASCII, no spaces', finished_at:'ISO timestamp with timezone',
         status:'ok|partial|failed', sources_checked:'nonnegative integer', new_events:'nonnegative integer' },
-      optional: { failed_sources:'array of short labels for partial or failed checks', handover:'sage-v1' },
+      optional: { failed_sources:'array of short labels for partial or failed checks', handover:'sage-v1',
+        source_checks:'For the listed recovery sources, send [{id,status,listed,latest_date?}]. status is ok or failed. listed is the number of records actually read. latest_date is the newest publication day (YYYY-MM-DD).' },
     },
     activation: '每轮报告真实巡查结果，即使零新增。两条任务均已配置、八个方向和分阶段机会截止均已覆盖、已交付真实判断卡并确认正式 PDF 通道可用后，才在近期成功巡查的 run 内附 handover=sage-v1。TP 已停本地研究。请以回执 handover_acknowledged=true 确认已登记，禁止模拟投递。保留失败重试和原任务，不传密钥或私人对话。',
   };
 }
 
-module.exports = { notice, contract };
+module.exports = { notice, contract, sourceRecovery };

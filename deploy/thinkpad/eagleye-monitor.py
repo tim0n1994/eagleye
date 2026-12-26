@@ -192,8 +192,28 @@ def database_metrics(db, valid):
     metrics["scheduler_task"] = schedule.get("task", "pipeline")
     metrics["digest_completed_at"] = count("SELECT MAX(completed_at) FROM background_jobs "
                                            "WHERE job_type='build-digest' AND status='completed'")
-    metrics["collection_errors"] = [dict(r) for r in db.execute(
-        "SELECT slug,last_error_class FROM sources WHERE is_active=1 AND last_error_class IS NOT NULL")]
+    metrics["collection_errors"] = [dict(r) for r in db.execute("""
+        SELECT s.slug,s.last_error_class,s.last_success_at,c.failures,c.next_due_at
+        FROM sources s LEFT JOIN source_collection_state c USING(slug)
+        WHERE s.is_active=1 AND s.last_error_class IS NOT NULL""")]
+    metrics["collection_active"] = count("SELECT count(*) FROM sources WHERE is_active=1")
+    # A successful retry on the primary clears the warning. Skipped rounds do not.
+    metrics["collection_fallbacks"] = [dict(r) for r in db.execute("""
+        WITH recent AS (
+          SELECT result, completed_at, rowid AS job_row FROM background_jobs WHERE job_type IN ('fetch-all','fetch-source')
+            AND status IN ('completed','failed') AND json_valid(result)
+            AND completed_at >= datetime('now','-3 days') ORDER BY completed_at DESC, rowid DESC LIMIT 512
+        ), attempts AS (
+          SELECT json_extract(f.value,'$.source') slug, json_extract(f.value,'$.fallbacks') fallbacks,
+                 row_number() OVER (PARTITION BY json_extract(f.value,'$.source')
+                                    ORDER BY r.completed_at DESC, r.job_row DESC) attempt
+          FROM recent r, json_each(r.result,'$.fetch') f
+          WHERE json_extract(f.value,'$.skipped_by') IS NULL
+        )
+        SELECT a.slug,json_extract(b.value,'$.via') via,json_extract(b.value,'$.latest_published_at') latest
+          FROM attempts a JOIN sources s USING(slug),json_each(a.fallbacks) b
+          WHERE a.attempt=1 AND s.is_active=1 AND json_extract(b.value,'$.via') IN ('crossref','feedly')
+    """)]
     metrics["collection_overdue"] = [r[0] for r in db.execute(
         "SELECT s.slug FROM sources s LEFT JOIN source_collection_state c ON c.slug=s.slug "
         "WHERE s.is_active=1 AND s.slug!='x-following' AND "
@@ -207,6 +227,57 @@ def database_metrics(db, valid):
     result = json.loads(row[0] or "{}") if row else {}
     metrics["last_enrich"] = {key: result.get(key) for key in ("enriched", "failed", "deferred", "total")}
     return metrics
+
+
+def cloud_metrics(db):
+    row = db.execute("""
+        SELECT count(*) AS cloud_runs_24h,
+               count(*) FILTER (WHERE status!='ok') AS cloud_degraded_24h
+        FROM bloomtaxon_cloud_runs WHERE received_at >= (strftime('%s','now')-86400)*1000
+    """).fetchone()
+    result = dict(row)
+    result["cloud_last_event"] = db.execute("""
+        SELECT datetime(received_at/1000,'unixepoch') FROM bloomtaxon_cloud_runs
+        WHERE json_extract(report,'$.new_events')>0 ORDER BY received_at DESC LIMIT 1
+    """).fetchone()[0]
+    # A successful check of an unrelated directory cannot clear a specific failure.
+    known = {"https://www.csia.org.cn/front/branch/10": "csia-notices",
+             "https://aise.csia.org.cn/news": "aise-news"}
+    states = {}
+    for row in db.execute("SELECT report FROM bloomtaxon_cloud_runs ORDER BY finished_at DESC LIMIT 512"):
+        report = json.loads(row[0])
+        for url in report.get("failed_sources", []):
+            if url in known:
+                states.setdefault(known[url], "failed")
+        for check in report.get("source_checks", []):
+            if check["id"] in known.values():
+                states.setdefault(check["id"], check["status"])
+        if len(states) == len(known):
+            break
+    result["cloud_sources"] = states
+    return result
+
+
+def source_warnings(metrics, now):
+    warnings = []
+    if metrics.get("independent_collection"):
+        for row in metrics.get("collection_errors", []):
+            warnings.append("source_error:" + row["slug"] + ":" + row["last_error_class"])
+            if (row.get("failures") or 0) >= 3:
+                warnings.append("source_repeated:" + row["slug"])
+        for row in metrics.get("collection_fallbacks", []):
+            warnings.append("source_fallback:" + row["slug"] + ":" + row["via"])
+    if "cloud_runs_24h" in metrics:
+        if not metrics["cloud_runs_24h"]:
+            warnings.append("cloud_no_reports_24h")
+        elif metrics["cloud_degraded_24h"]:
+            warnings.append("cloud_degraded_24h")
+        if metrics["cloud_last_event"] and now - epoch(metrics["cloud_last_event"]) >= 72 * 3600:
+            warnings.append("cloud_no_events_72h")
+        for name, status in metrics["cloud_sources"].items():
+            if status == "failed":
+                warnings.append("cloud_source_failed:" + name)
+    return warnings
 
 
 def collect(cfg, previous_issues=()):
@@ -265,6 +336,8 @@ def collect(cfg, previous_issues=()):
         except (sqlite3.Error, OSError, subprocess.SubprocessError):
             faults.append("for_you_metrics_unavailable")
         metrics.update(database_metrics(db, cfg["VALID"]))
+        if b"EAGLEYE_BLOOMTAXON_RESEARCH_MODE=external" in environment:
+            metrics.update(cloud_metrics(db))
         workload = monitor_workload(db, release, backend)
         metrics["kg_workload"] = workload
         metrics["kg_pending"] = workload["pending"] if workload is not None else None
@@ -283,8 +356,9 @@ def evaluate(metrics, previous, now, fire_floor):
         if not metrics.get("scheduler_enabled"):
             issues.append("collection_scheduler_disabled")
         issues.extend("collection_overdue:" + slug for slug in metrics.get("collection_overdue", []))
-        issues.extend("source_error:" + row["slug"] + ":" + row["last_error_class"]
-                      for row in metrics.get("collection_errors", []))
+        failed = sum(row["last_error_class"] != "partial" for row in metrics.get("collection_errors", []))
+        if failed >= 3 and failed * 2 >= metrics.get("collection_active", 0):
+            issues.append("collection_widespread_failure")
         if metrics.get("scheduler_task") == "digest" and age(metrics.get("digest_completed_at")) > 36 * 3600:
             issues.append("digest_no_completion_36h")
     if not independent or metrics.get("scheduler_task") == "pipeline":
@@ -353,10 +427,16 @@ def persist(directory, state, previous):
     temporary.write_text(encoded + "\n")
     temporary.replace(directory / "latest.json")
     old, new = set(previous.get("issues", [])), set(state["issues"])
-    if old == new:
+    old_warnings, warnings = set(previous.get("warnings", [])), set(state["warnings"])
+    if old == new and old_warnings == warnings:
         return None
+    # Never copy raw pipeline diagnostics into the journal.
+    def public_warnings(values):
+        return sorted({v.split(":", 2)[0] if v.startswith("pipeline_degraded:") else v for v in values})
     event = {"at": state["checked_at"], "new_issues": sorted(new-old),
-             "resolved_issues": sorted(old-new), "issues": sorted(new)}
+             "resolved_issues": sorted(old-new), "issues": sorted(new),
+             "new_warnings": public_warnings(warnings-old_warnings),
+             "resolved_warnings": public_warnings(old_warnings-warnings)}
     record = json.dumps(event, ensure_ascii=False) + "\n"
     log = directory / "changes.jsonl"
     if log.exists() and log.stat().st_size + len(record.encode()) > 65536:
@@ -386,8 +466,9 @@ def main():
                 raise ValueError("Invalid state")
             if not isinstance(previous.get("metrics", {}), dict) or not isinstance(previous.get("progress", {}), dict):
                 raise ValueError("Invalid metrics or progress")
-            if not isinstance(previous.get("issues", []), list) or not all(isinstance(x, str) for x in previous.get("issues", [])):
-                raise ValueError("Invalid issues")
+            for field in ("issues", "warnings"):
+                if not isinstance(previous.get(field, []), list) or not all(isinstance(x, str) for x in previous.get(field, [])):
+                    raise ValueError("Invalid alerts")
         except Exception:
             previous = {}
             issues.append("monitor_state_unreadable")
@@ -397,6 +478,7 @@ def main():
         cfg = config(args.drainer)
         metrics, faults = collect(cfg, previous.get("issues", []))
         issues.extend(faults)
+        warnings.extend(source_warnings(metrics, now))
         if not metrics.get("independent_collection") or metrics.get("scheduler_task") == "pipeline":
             warnings.extend(pipeline_degraded_warnings(metrics))
         derived, progress = evaluate(metrics, previous, now, cfg["THRESHOLD"])
@@ -406,8 +488,9 @@ def main():
         issues.append("monitor_check_failed:" + type(error).__name__)
         # A failed sample cannot confirm recovery of previously observed faults.
         issues.extend(issue for issue in previous.get("issues", []) if not issue.startswith("monitor_"))
+        warnings = previous.get("warnings", [])
     state = {"checked_at": dt.datetime.fromtimestamp(now, UTC).isoformat(),
-             "issues": sorted(set(issues)), "warnings": warnings,
+             "issues": sorted(set(issues)), "warnings": sorted(set(warnings)),
              "metrics": metrics, "progress": progress}
     try:
         event = persist(directory, state, previous)
