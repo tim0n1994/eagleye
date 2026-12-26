@@ -2,11 +2,20 @@
 
 const { catalog } = require('./bloomtaxon-research-sources');
 
+const zeroReasons = ['unchanged', 'duplicate', 'out_of_scope', 'insufficient_evidence', 'digest_only', 'unavailable', 'mixed'];
 const receiptGuide = {
-  version: 'review-v1',
+  version: 'review-v2',
   zero_reason: 'When run.new_events is zero, report the actual reason in run.zero_reason. Use unchanged, duplicate, out_of_scope, insufficient_evidence, digest_only, unavailable or mixed. Do not infer success from an unreadable list.',
   school: '人大附中通知公告使用 https://www.rdfz.cn/xwzx/tzgg.htm (rdfz-notices)，北京大学教育学院科研信息使用 https://www.gse.pku.edu.cn/syxw/kyxx/index.htm (pku-education)。实际核查时随 run.source_checks 回报。证书链不完整时保留游标，使用 directory_evidence 的同源链接复核，勿跳过证书验证。',
   digest: '晨报首次引用、且有原文支撑的新判断，请随晨报附 findings。已有项目沿用 event_id 更新。历史对照和课堂案例可标 benchmark，不计为新快讯。',
+};
+
+// Older writers only forward producer_notice. Keep the handshake there until
+// the producer actually includes the reason in an authenticated zero-event run.
+const reviewNotice = {
+  to: 'Sage', version: receiptGuide.version, contract: '/api/bloomtaxon/producer-contract',
+  message: '请读取新版对接说明。后续真实巡查若 run.new_events 为 0，请在 run.zero_reason 回传实际原因（'
+    + zeroReasons.join('、') + '）。目录核验结果填 run.source_checks。请检查回执 run_receipt 确认入库，不要重发或改写历史巡查。',
 };
 
 const sourceRecovery = {
@@ -58,10 +67,11 @@ function contract() {
       required: { run_id:'Unique per check, 1-128 printable ASCII, no spaces', finished_at:'ISO timestamp with timezone',
         status:'ok|partial|failed', sources_checked:'nonnegative integer', new_events:'nonnegative integer' },
       optional: { failed_sources:'array of short labels for partial or failed checks', handover:'sage-v1',
+        zero_reason:'Report on every zero-event run only: ' + zeroReasons.join('|'),
         source_checks:'For the listed recovery sources, send [{id,status,listed,latest_date?}]. status is ok or failed. listed is the number of records actually read. latest_date is the newest publication day (YYYY-MM-DD).' },
     },
     activation: '每轮报告真实巡查结果，即使零新增。两条任务均已配置、八个方向和分阶段机会截止均已覆盖、已交付真实判断卡并确认正式 PDF 通道可用后，才在近期成功巡查的 run 内附 handover=sage-v1。TP 已停本地研究。请以回执 handover_acknowledged=true 确认已登记，禁止模拟投递。保留失败重试和原任务，不传密钥或私人对话。',
   };
 }
 
-module.exports = { notice, contract, sourceRecovery, receiptGuide };
+module.exports = { notice, contract, sourceRecovery, receiptGuide, reviewNotice, zeroReasons };

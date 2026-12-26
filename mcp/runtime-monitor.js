@@ -9,7 +9,8 @@ const MAX_BYTES = 65536;
 const MAX_AGE_SECONDS = 90 * 60;
 const COUNTERS = ['items_total', 'items_24h', 'valid_items_24h', 'summaries_total',
   'enrich_pending', 'enrich_exhausted_24h', 'outbox_pending', 'kg_pending',
-  'active_jobs', 'jobs_stuck_6h', 'pipeline_failed_stages', 'cloud_runs_24h', 'cloud_degraded_24h', 'cloud_unexplained_24h',
+  'active_jobs', 'jobs_stuck_6h', 'pipeline_failed_stages', 'cloud_runs_24h', 'cloud_degraded_24h',
+  'cloud_unresolved_24h', 'cloud_unexplained_24h',
   'for_you_items', 'for_you_scored', 'for_you_pending', 'for_you_returned'];
 const WORKLOAD_COUNTS = ['eligible', 'missing_features', 'missing_embeddings', 'missing_topic_vectors',
   'missing_dynamic_assignments', 'missing_topics', 'pending', 'ready'];

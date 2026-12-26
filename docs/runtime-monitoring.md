@@ -30,7 +30,10 @@ The monitor exits nonzero for issues and records changes to both lists in
 changes.jsonl. MCP reports degraded for either list and removes source names.
 
 External BloomTaxon reports distinguish a quiet 72 hours from an absence of
-reports for 24 hours. A named directory failure needs a successful check of
-that directory to clear. A successful delivery about another source does not
+reports for 24 hours. The rolling degraded count includes recovered incidents.
+The unresolved count requires a later successful, nonempty check of each
+failed directory to clear an incident. Unlabelled failures remain unresolved
+for the full window. A successful delivery about another source does not
 confirm recovery. The directory evidence in writer receipts is advisory and
-does not create alerts or findings.
+does not create alerts or findings. The writer can verify the stored reason
+and directory IDs in run_receipt, including on an idempotent retry.

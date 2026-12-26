@@ -1,5 +1,7 @@
 'use strict';
 
+const { zeroReasons } = require('./bloomtaxon-producer');
+
 function invalid(field) {
   throw new TypeError('Invalid ' + field);
 }
@@ -130,8 +132,7 @@ function normalizeRun(entry, now) {
   if (checks && (checks.filter(check => check.status === 'ok').length > input.sources_checked ||
       new Set(checks.map(check => check.id)).size !== checks.length ||
       (status === 'ok' && checks.some(check => check.status === 'failed')))) invalid('source_checks');
-  const zeroReason = input.zero_reason === undefined ? undefined : choice(input.zero_reason, 'zero_reason',
-    ['unchanged', 'duplicate', 'out_of_scope', 'insufficient_evidence', 'digest_only', 'unavailable', 'mixed']);
+  const zeroReason = input.zero_reason === undefined ? undefined : choice(input.zero_reason, 'zero_reason', zeroReasons);
   if (zeroReason && input.new_events !== 0) invalid('zero_reason');
   if (status === 'ok' && failedSources.length) invalid('failed_sources');
   if (input.handover !== undefined && (input.handover !== 'sage-v1' || status !== 'ok'
