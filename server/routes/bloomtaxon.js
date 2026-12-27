@@ -235,6 +235,7 @@ async function handleBloomTaxon(req, res, parsed, options = {}) {
     if (req.method !== 'GET') return reply(req,res,404,{error:'Not Found'});
     console.info('[BloomTaxon] Authenticated producer fetched the Sage contract');
     const contract = producer.contract();
+    if (topics.mode(env) === 'external') contract.source_recovery = producer.recoveryPlan(db());
     if (!sageWeekly(req, env)) return reply(req,res,200,contract);
     return reply(req, res, 200, { ...contract, weekly_research: {
       version: 'weekly-v1', method: 'GET', path: weekly.path, latest: weekly.latest(db()),
@@ -304,7 +305,6 @@ async function handleBloomTaxon(req, res, parsed, options = {}) {
   if (observation.run || observation.findings.length) {
     result.research_mode = topics.mode(env);
     if (result.research_mode === 'external' && observation.run) {
-      result.directory_evidence = directorySnapshot(producer.sourceRecovery.sources);
       // Replays must acknowledge the original accepted data, not a changed payload.
       const saved = conn.prepare('SELECT report FROM bloomtaxon_cloud_runs WHERE run_id=?').get(observation.run.run_id);
       if (saved) {
@@ -316,23 +316,28 @@ async function handleBloomTaxon(req, res, parsed, options = {}) {
           result.producer_notice ||= producer.reviewNotice;
         }
         try {
-          const pending = producer.pendingChecks(conn);
-          if (pending.length || !run.source_checks?.length) {
-            result.source_recovery = { ...producer.sourceRecovery, pending };
-          }
-          if (pending.length) {
+          const plan = producer.recoveryPlan(conn);
+          const { pending } = plan;
+          const requested = new Set([...pending, ...plan.changed]);
+          result.run_receipt.pending_rechecks = pending;
+          if (requested.size || !run.source_checks?.length) result.source_recovery = plan;
+          if (requested.size) {
             result.producer_notice ||= {
               to: 'Sage', version: producer.sourceRecovery.version, contract: producer.reviewNotice.contract,
-              message: '请按 source_recovery 在下次到期时复查 ' + pending.join('、')
-                + '。实际核查后回传 run.source_checks，失败请附 failure_reason。不要将本地目录缓存直接当作云端成功回执。',
+              message: '请优先复查 ' + [...requested].join('、')
+                + '，沿用原任务单独回传 run.source_checks。每项填写 id、status、listed、latest_date，失败附 failure_reason。'
+                + '仅依据云端实际读取结果填报。请同时核对北京学校采购与成交进展、北京科学中心馆校教研，沿用原项目更新。',
+              directories: plan.sources.filter(source => requested.has(source.id)),
             };
           }
+          result.directory_evidence = directorySnapshot(plan.sources);
         } catch {
           console.warn('[BloomTaxon] Directory retry history unavailable');
           result.source_recovery = producer.sourceRecovery;
         }
         res.once('finish', () => console.info('[BloomTaxon] Run receipt', result.status,
           'reason', run.zero_reason || (run.new_events ? 'new_events' : 'unreported'),
+          'checks', run.source_checks?.map(check => check.id + '=' + check.status + '/' + check.listed).join(',') || 'none',
           'notice', result.producer_notice?.version || 'none',
           'pending', result.source_recovery?.pending?.join(',') || 'none'));
       }

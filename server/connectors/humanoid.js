@@ -9,6 +9,8 @@
  */
 
 const { BaseConnector, classifyFetchError } = require('./base');
+const { XMLParser } = require('fast-xml-parser');
+const { getDB } = require('../db/connection');
 const { fetchURL, currentFetchDeadline } = require('../services/utils');
 const userData = require('../db/user-data');
 const { isWithinFetchWindow, fetchWindowBounds, compactDigestDate, todayDigestDate } = require('../services/date-contract');
@@ -21,6 +23,26 @@ const TESLA_BLOG = 'https://www.tesla.cn/blog';
 // never walks more than this many pages.
 const TESLA_MAX_PAGES = 3;
 const HOUR_MS = 3600e3;
+const ROBOT_ORIGIN = 'https://www.therobotreport.com';
+const ROBOT_STREAM = 'feed/http://www.therobotreport.com/feed';
+const ROBOT_NEWS = 'https://www.bing.com/news/search?q=site%3Atherobotreport.com&format=rss&sortby=Date&count=100&mkt=en-US&setlang=en-US';
+const ROBOT_WINDOW_MS = 30 * 24 * HOUR_MS;
+const robotXml = new XMLParser({ processEntities: true, parseTagValue: false });
+
+function robotArticleUrl(href) {
+  try {
+    const url = new URL(href);
+    if (url.origin !== ROBOT_ORIGIN || url.username || url.password || !/^\/[a-z0-9]+(?:-[a-z0-9]+)+\/?$/i.test(url.pathname)) return null;
+    return url.origin + url.pathname.replace(/\/?$/, '/');
+  } catch { return null; }
+}
+
+function latestDay(articles) {
+  return articles.reduce((day, item) => {
+    const value = item.published_at.slice(0, 10);
+    return value > day ? value : day;
+  }, '');
+}
 const HUMAN_NEWS_SOURCES = [
   { name: 'Tesla Optimus', url: TESLA_BLOG, type: 'scrape', gzip: true },
   { name: 'Figure AI', url: 'https://www.figure.ai/news', type: 'scrape' },
@@ -38,8 +60,7 @@ const HUMAN_FEEDS = [
   { name: 'Engineered Arts', url: 'https://media.engineeredarts.com/feed/', type: 'rss' },
   { name: 'IEEE Spectrum Robotics', url: 'https://spectrum.ieee.org/feeds/topic/robotics.rss', type: 'rss' },
   { name: 'TechCrunch Robotics', url: 'https://techcrunch.com/category/robotics/feed/', type: 'rss' },
-  { name: 'The Robot Report', url: 'https://www.therobotreport.com/feed/', type: 'rss',
-    streamId: 'feed/http://www.therobotreport.com/feed' },
+  { name: 'The Robot Report', url: ROBOT_NEWS, type: 'news-index' },
   { name: 'Humanoid History', url: 'https://humanoidhistory.substack.com/feed', type: 'rss' },
 ];
 
@@ -167,7 +188,7 @@ class HumanoidConnector extends BaseConnector {
       signal?.throwIfAborted();
       const failures = (endpointState[source.url]?.failures || 0) + 1;
       const blocked = [401, 403, 429].includes(Number(err.upstreamStatus));
-      const maxHours = source.streamId && Number(err.upstreamStatus) === 403 ? 6 : blocked ? 24 : 6;
+      const maxHours = blocked ? 24 : 6;
       const hours = Math.min(maxHours, (blocked ? 6 : 0.5) * 2 ** Math.min(failures - 1, 5));
       const state = { failures, error: err.message.slice(0, 240), error_class: classifyFetchError(err), http_status: err.upstreamStatus,
         next_retry_at: new Date(Date.now() + hours * 3600000).toISOString() };
@@ -189,45 +210,23 @@ class HumanoidConnector extends BaseConnector {
     // Fetch from RSS feeds
     for (const source of HUMAN_FEEDS) {
       signal?.throwIfAborted();
+      if (source.url === ROBOT_NEWS) {
+        const result = await this._robotReport(dateStr, source, stats, signal, { coolingDown, failed, recovered, defer });
+        items.push(...result.articles);
+        if (result.available) succeeded++;
+        continue;
+      }
       let failure = coolingDown(source);
       if (!failure) {
         stats.requested = (stats.requested || 0) + 1;
         try {
-          const xml = await fetchURL(source.url, { signal, ...(source.streamId ? { maxBytes: MAX_BYTES } : {}) });
-          if (source.streamId && (!/<rss\b[^>]*>\s*<channel\b/i.test(xml)
-            || !/<link>\s*https?:\/\/(?:www\.)?therobotreport\.com\/?\s*<\/link>/i.test(xml)
-            || !/<item>[\s\S]*?<\/item>/i.test(xml))) {
-            throw new Error('Primary response lacks the publisher RSS channel or entries');
-          }
+          const xml = await fetchURL(source.url, { signal });
           items.push(...this._parseRSS(xml, dateStr, source.name));
           succeeded++;
           recovered(source);
           continue;
         } catch (err) {
           failure = failed(source, err);
-        }
-      }
-      // Keep the publisher's retry clock independent of the syndicated copy.
-      if (source.streamId) {
-        stats.requested = (stats.requested || 0) + 1;
-        const reason = failure.http_status || failure.error_class || 'invalid response';
-        try {
-          const url = 'https://cloud.feedly.com/v3/streams/contents?streamId='
-            + encodeURIComponent(source.streamId) + '&count=50';
-          const deadline = Math.min(currentFetchDeadline() ?? Infinity, Date.now() + 12000);
-          const body = await fetchURL(url, { signal, timeoutMs: 12000, deadline, maxBytes: MAX_BYTES });
-          const articles = this._parseSyndicatedRSS(body, dateStr, source);
-          items.push(...articles);
-          const latest = articles.map(item => item.published_at).sort().at(-1);
-          (stats.fallbacks ||= []).push({ source: source.name, via: 'feedly', items: articles.length,
-            latest_published_at: latest, primary_status: failure.http_status, primary_error: failure.error_class,
-            next_retry_at: failure.next_retry_at });
-          console.log(`[${this.slug}] ${source.name}: ${articles.length} syndicated posts via Feedly (primary ${reason}, latest ${latest}, retry ${failure.next_retry_at})`);
-          succeeded++;
-          continue;
-        } catch (err) {
-          signal?.throwIfAborted();
-          failure = { ...failure, error: `Primary ${reason}, Feedly: ${err.message.slice(0, 180)}` };
         }
       }
       defer(source, failure);
@@ -287,36 +286,116 @@ class HumanoidConnector extends BaseConnector {
     return pages;
   }
 
-  _parseSyndicatedRSS(body, dateStr, source) {
-    const feed = JSON.parse(body);
-    if (feed.id !== source.streamId || !Array.isArray(feed.items)) throw new Error('Invalid syndication feed');
-    const origin = new URL(source.url).origin;
+  async _robotReport(dateStr, source, stats, signal, retry) {
+    const since = Date.now() - ROBOT_WINDOW_MS;
+    const read = url => {
+      stats.requested = (stats.requested || 0) + 1;
+      return fetchURL(url, { signal, timeoutMs: 12000, gzip: true, maxBytes: MAX_BYTES,
+        deadline: Math.min(currentFetchDeadline() ?? Infinity, Date.now() + 12000) });
+    };
+    const failures = {};
+    const attempt = async (via, fetchArticles) => {
+      try { return await fetchArticles(); }
+      catch (err) { signal?.throwIfAborted(); failures[via] = err; return []; }
+    };
+    let failure = retry.coolingDown(source);
+    const primary = failure ? [] : await attempt('bing-news',
+      async () => this._parseRobotNews(await read(source.url), dateStr, since));
+    // The index covers the publisher's current reporting. Its ranked result set
+    // can omit articles, so replay the entire recent RSS archive independently.
+    const archive = await attempt('feedly', () => this._robotArchive(read, dateStr, since));
+    const latest = latestDay(primary);
+    const archiveDay = latestDay(archive);
+    const stored = getDB()?.prepare(`SELECT max(substr(published_at,1,10)) AS day FROM information_items
+      WHERE source_id=? AND canonical_url GLOB 'https://www.therobotreport.com/*' AND published_at<=?`)
+      .get(this.getSourceId(), new Date().toISOString())?.day || '';
+    const freshDay = new Date(Date.now() - 7 * 24 * HOUR_MS).toISOString().slice(0, 10);
+    const minimum = stored > freshDay ? stored : freshDay;
+    if (!failure && (failures['bing-news'] || latest < minimum || latest < archiveDay)) {
+      const stale = Object.assign(new Error('News index is behind the publisher archive or the freshness window'), { name: 'StaleFeed' });
+      failure = retry.failed(source, failures['bing-news'] || stale);
+    }
+    const articles = new Map(primary.map(item => [item.canonical_url, item]));
+    // Prefer the original RSS timestamp for overlaps. Bing's localized clock
+    // can differ from the publisher by hours, so the index supplies days only.
+    for (const item of archive) articles.set(item.canonical_url, item);
+    if (!failure) {
+      retry.recovered(source);
+      (stats.primaries ||= []).push({ source: source.name, via: 'bing-news', items: primary.length,
+        latest_published_at: latest, archive_items: archive.length, archive_latest: archiveDay || null });
+      if (failures.feedly) {
+        stats.failed = (stats.failed || 0) + 1;
+        (stats.partialErrors ||= []).push({ source: source.name, error: 'Feedly archive: ' + failures.feedly.message.slice(0, 160) });
+      }
+    } else if (archiveDay >= minimum) {
+      (stats.fallbacks ||= []).push({ source: source.name, via: 'feedly', items: archive.length,
+        latest_published_at: archiveDay, primary_status: failure.http_status, primary_error: failure.error_class,
+        next_retry_at: failure.next_retry_at });
+    } else {
+      retry.defer(source, { ...failure, error: `${failure.error}. Feedly archive: ${failures.feedly?.message.slice(0, 160) || 'stale (' + archiveDay + ')'}` });
+    }
+    console.log(`[${this.slug}] The Robot Report: Bing News ${primary.length} (latest ${latest || 'none'}), Feedly ${archive.length} (latest ${archiveDay || 'none'})`);
+    return { articles: [...articles.values()], available: !failure || archiveDay >= minimum };
+  }
+
+  _parseRobotNews(body, dateStr, since) {
+    if (/<!DOCTYPE|<!ENTITY/i.test(body)) throw new Error('Invalid news index XML');
+    const channel = robotXml.parse(body)?.rss?.channel;
+    if (channel?.title !== 'site:therobotreport.com - BingNews') throw new Error('Unexpected publisher news index');
     const items = [];
-    const now = Date.now();
-    let newest = 0;
-    for (const article of feed.items) {
-      // Replay the recent archive under publisher URLs, with original dates.
-      // A stale archive cannot by itself establish healthy syndication.
-      const age = now - article.published;
-      if (article.origin?.streamId !== source.streamId || !article.title?.trim()
-        || !Number.isFinite(article.published) || age < 0 || age > 30 * 24 * HOUR_MS) continue;
-      let link;
-      try { link = new URL(article.alternate?.[0]?.href); } catch { continue; }
-      if (link.origin !== origin || link.username || link.password || link.pathname === '/') continue;
-      newest = Math.max(newest, article.published);
-      const summary = load(article.summary?.content || '');
-      items.push({
-        ...this.normalize({
-          title: article.title.trim(), url: link.href,
+    for (const row of [channel.item || []].flat()) {
+      if (row?.['News:Source'] !== 'The Robot Report' || typeof row.title !== 'string' || !row.title.trim()) continue;
+      let tracker;
+      try { tracker = new URL(row.link); } catch { continue; }
+      if (!['http:', 'https:'].includes(tracker.protocol) || tracker.host !== 'www.bing.com'
+        || tracker.pathname !== '/news/apiclick.aspx' || tracker.username || tracker.password) continue;
+      const url = robotArticleUrl(tracker.searchParams.get('url'));
+      const date = Date.parse(row.pubDate);
+      if (!url || !Number.isFinite(date) || date < since || date > Date.now()) continue;
+      items.push({ ...this.normalize({ title: row.title.trim(), url,
+        publishedAt: new Date(date).toISOString().slice(0, 10),
+        description: typeof row.description === 'string' ? row.description.slice(0, 2000) : '',
+        sourcePayload: { company: 'The Robot Report', feed_type: 'publisher-news-index', via: 'bing-news',
+          category: 'humanoid-robotics', index_pub_date: row.pubDate },
+      }), digest_date: dateStr });
+    }
+    if (!items.length) throw Object.assign(new Error('No recent articles attributed to The Robot Report'), { code: 'EMPTY_FEED' });
+    return items;
+  }
+
+  async _robotArchive(read, dateStr, since) {
+    const endpoint = new URL('https://cloud.feedly.com/v3/streams/contents');
+    endpoint.searchParams.set('streamId', ROBOT_STREAM);
+    endpoint.searchParams.set('newerThan', String(since));
+    endpoint.searchParams.set('count', '100');
+    const items = [];
+    const cursors = new Set();
+    for (let page = 0; page < 4; page++) {
+      const feed = JSON.parse(await read(endpoint.href));
+      if (feed.id !== ROBOT_STREAM || !Array.isArray(feed.items)) throw new Error('Invalid Robot Report archive');
+      for (const article of feed.items) {
+        const url = robotArticleUrl(article.alternate?.[0]?.href);
+        if (article.origin?.streamId !== ROBOT_STREAM || !article.title?.trim() || !url
+          || !Number.isFinite(article.published) || article.published < since || article.published > Date.now()) continue;
+        const summary = load(article.summary?.content || '');
+        items.push({ ...this.normalize({ title: article.title.trim(), url,
           description: summary('p').first().text().trim().slice(0, 2000),
           publishedAt: new Date(article.published).toISOString(),
-          sourcePayload: { company: source.name, feed_type: 'rss', via: 'feedly', category: 'humanoid-robotics' },
-        }),
-        digest_date: dateStr,
-      });
+          sourcePayload: { company: 'The Robot Report', feed_type: 'rss', via: 'feedly', category: 'humanoid-robotics' },
+        }), digest_date: dateStr });
+      }
+      if (!feed.continuation) {
+        // Some public stream responses omit their cursor at the page limit.
+        // A full last page cannot prove coverage back to our requested date.
+        if (feed.items.length >= 100 && feed.items.every(article => article.published > since)) break;
+        if (feed.items.length && !items.length) throw new Error('No usable publisher records in Robot Report archive');
+        return items;
+      }
+      if (typeof feed.continuation !== 'string' || cursors.has(feed.continuation)) break;
+      cursors.add(feed.continuation);
+      endpoint.searchParams.set('continuation', feed.continuation);
     }
-    if (!items.length || now - newest > 7 * 24 * HOUR_MS) throw new Error('No recent articles from the publisher');
-    return items;
+    throw new Error('Incomplete Robot Report archive pagination');
   }
 
   _parseFourier(body, dateStr) {

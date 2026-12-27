@@ -290,6 +290,7 @@ async function fetchSourceAdmitted(slug, date, opts = {}) {
         failed: (savedCounts.failed || 0) + stats.failed,
         ...(stats.partial ? { partial: true } : {}),
         partial_errors: stats.partialErrors || [],
+        ...(stats.primaries?.length ? { primaries: stats.primaries } : {}),
         ...(stats.fallbacks?.length ? { fallbacks: stats.fallbacks } : {}),
         duration_ms: durationMs,
         retries: retryCount(),
@@ -429,6 +430,7 @@ async function fetchAllSources(date, opts = {}) {
       const result = Array.isArray(r)
         ? { source: source.slug, items: r.length, duration_ms: null, retries: null, notModified: null }
         : { source: source.slug, items: (r.items || []).length, duplicates: r.duplicates || 0,
+          ...(r.primaries?.length ? { primaries: r.primaries } : {}),
           ...(r.fallbacks?.length ? { fallbacks: r.fallbacks } : {}),
           ...(r.cancelled ? { cancelled: true } : {}),
           ...(r.failed > 0 ? { failed: r.failed, partial_errors: r.partial_errors,

@@ -6,6 +6,7 @@ const { beijingDay } = require('./bloomtaxon-edition');
 const { currentOpportunities, activeOpportunities } = require('./bloomtaxon-opportunities');
 const { latest, DEFAULT_PLAN, MANDATE } = require('./bloomtaxon-ecosystem');
 const { catalog } = require('./bloomtaxon-research-sources');
+const { pendingChecks } = require('./bloomtaxon-producer');
 
 // Feed content, its structured observations and the optional check receipt commit together.
 // A standalone check never creates an alert. Replaying a delivery cannot revise its facts.
@@ -22,6 +23,14 @@ function deliver(db, item, pdf, { run, findings }, now) {
         + 'VALUES (?,?,?,?,?,?) ON CONFLICT(run_id) DO NOTHING')
         .run(run.run_id,run.finished_at,now,run.status,JSON.stringify(run),Number(run.handover === 'sage-v1'));
       if (!item && !added.changes) return { key, status: 'already_present' };
+      if (added.changes) {
+        for (const check of run.source_checks || []) {
+          if (check.status !== 'ok' || !check.listed) continue;
+          db.prepare(`UPDATE bloomtaxon_directory_checks SET review_since=NULL
+            WHERE source_id=? AND review_since IS NOT NULL AND review_since<?
+              AND COALESCE(changed_at,0)<?`).run(check.id, run.finished_at, run.finished_at);
+        }
+      }
     }
     if (findings.length) {
       const add = db.prepare('INSERT INTO bloomtaxon_cloud_findings(delivery_key,event_id,day,observed_at,received_at,record) '
@@ -80,10 +89,13 @@ function status(db, now) {
   const cutoff = Date.parse(today + 'T09:15:00+08:00');
   const due = now >= cutoff ? today : beijingDay(now - DAY);
   const delivered = db.prepare('SELECT 1 FROM bloomtaxon_digest_pdf WHERE event_key=?').get('digest:' + due);
+  const directories = db.prepare(`SELECT source_id AS id,success_at,failures,scanned,review_since,
+    json_array_length(entries) AS listed, json_extract(entries,'$[0].day') AS latest_date
+    FROM bloomtaxon_directory_checks ORDER BY source_id`).all();
   return { last_alert_at: Date.parse(received.get('alert')?.received_at) || null,
     last_digest_at: Date.parse(received.get('digest')?.received_at) || null, last_success_at:success, run,
     acknowledged:acknowledged(db), stale: !!run && (!success || now - success > 4 * HOUR), digest_due: !delivered,
-    receipts:receiptHistory(db,now) };
+    receipts:receiptHistory(db,now), pending_rechecks:pendingChecks(db), local_directories:directories };
 }
 
 // An older delivery arriving late must not reopen a superseded or closed opportunity.
@@ -97,7 +109,7 @@ function observations(db, today, now) {
     + version + " AND json_extract(record,'$.opportunity') IS NULL AND COALESCE(json_extract(record,'$.change_type'),'')!='closed' "
     + 'ORDER BY observed_at DESC, received_at DESC LIMIT 12').all(latest.day).map(row => JSON.parse(row.record)) : [];
   const reviews = db.prepare("SELECT record FROM bloomtaxon_cloud_findings f WHERE f.delivery_key LIKE 'review:%' "
-    + 'AND f.day>=? AND ' + version + ' ORDER BY day DESC,observed_at DESC LIMIT 12')
+    + 'AND f.day>=? AND ' + version + ' ORDER BY day DESC,observed_at DESC LIMIT 50')
     .all(beijingDay(now - 6 * DAY)).map(row => JSON.parse(row.record));
   const rows = db.prepare('SELECT record FROM bloomtaxon_cloud_findings f WHERE '
     + "json_extract(record,'$.opportunity') IS NOT NULL AND " + version

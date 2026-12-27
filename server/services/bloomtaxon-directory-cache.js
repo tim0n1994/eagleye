@@ -3,12 +3,15 @@
 const https = require('node:https');
 const tls = require('node:tls');
 const { X509Certificate } = require('node:crypto');
-const { htmlDirectories } = require('./bloomtaxon-producer');
+const { htmlDirectories, sourceRecovery } = require('./bloomtaxon-producer');
 const { indexEntries } = require('./bloomtaxon-research-sources');
+const { writeTransaction } = require('../db/connection');
 
 const MINUTE = 60000;
 const MAX_BYTES = 512 * 1024;
 const cache = new Map();
+let timer;
+let writer;
 
 async function boundedBody(stream) {
   const chunks = [];
@@ -55,8 +58,12 @@ async function htmlEntries(source) {
     throw new Error('http_' + response.statusCode);
   }
   const buffer = await boundedBody(response);
-  const entries = indexEntries({ buffer, url: source.url, contentType: response.headers['content-type'] }, source)
-    .filter(item => item.date).map(({ date, title, url }) => ({ day: date, title, url }));
+  const links = indexEntries({ buffer, url: source.url, contentType: response.headers['content-type'] }, source);
+  const entries = links.filter(item => item.date).map(({ date, title, url }) => ({ day: date, title, url }));
+  // Both the news and notices sections of this homepage carry dated links.
+  // A page missing one of them cannot establish coverage for a failed check.
+  if (source.id === 'imast-home' && (entries.length < 8 || entries.length !== links.length
+      || !buffer.includes('/ywdt/kxyw/') || !buffer.includes('/xxgk/tzgg/'))) throw new Error('incomplete_home');
   if (!entries.length) throw new Error('directory_unreadable');
   return entries.sort((a, b) => b.day.localeCompare(a.day)).slice(0, 10);
 }
@@ -89,21 +96,60 @@ async function latestEntries(source) {
   for (const record of records) {
     const day = record[source.date]?.slice(0, 10);
     const title = notices ? record.name : record.title;
-    if (!/^\d{4}-\d\d-\d\d$/.test(day) || !/^\d{1,30}$/.test(record.id) || typeof title !== 'string' || !title.trim()) continue;
+    if (!/^\d{4}-\d\d-\d\d$/.test(day) || !/^\d{1,30}$/.test(record.id) || typeof title !== 'string' || !title.trim()) {
+      throw new Error('invalid_entry');
+    }
     const article = source.article.replace('{id}', record.id);
     entries.push({ day, title: title.trim().slice(0, 300), url: article });
   }
   if (!entries.length) throw new Error('directory_unreadable');
+  if (source.id === 'aise-home' && (new Set(entries.map(item => item.url)).size !== source.parameters.pageSize
+      || entries.length !== source.parameters.pageSize)) throw new Error('incomplete_home');
   return entries.sort((a, b) => b.day.localeCompare(a.day)).slice(0, 10);
+}
+
+function persist(id, state) {
+  if (!writer) return;
+  const now = Date.now();
+  writeTransaction(writer, 'bloomtaxon.directory', () => {
+    // The first complete read establishes the baseline. Keep the oldest
+    // outstanding change across retries, timer ticks and process restarts.
+    const previous = writer.prepare('SELECT success_at,entries,review_since FROM bloomtaxon_directory_checks WHERE source_id=?').get(id);
+    let reviewSince = previous?.review_since ?? null;
+    if (!state.failures && previous?.success_at && ['bjsc-news', 'bj-procurement', 'bj-awards'].includes(id)) {
+      const known = new Map(JSON.parse(previous.entries).map(entry => [entry.url, entry.title]));
+      if (state.entries.some(entry => known.get(entry.url) !== entry.title)) reviewSince ??= now;
+    }
+    writer.prepare(`INSERT INTO bloomtaxon_directory_checks
+      (source_id, attempted_at, success_at, failures, entries, head_url, scanned, review_since) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source_id) DO UPDATE SET attempted_at=excluded.attempted_at, failures=excluded.failures,
+        review_since=excluded.review_since,
+        success_at=COALESCE(excluded.success_at,success_at),
+        changed_at=CASE WHEN excluded.failures=0 AND success_at IS NOT NULL AND entries<>excluded.entries
+                        THEN excluded.attempted_at ELSE changed_at END,
+        entries=CASE WHEN excluded.failures=0 THEN excluded.entries ELSE entries END,
+        head_url=CASE WHEN excluded.failures=0 THEN excluded.head_url ELSE head_url END,
+        scanned=CASE WHEN excluded.failures=0 THEN excluded.scanned ELSE scanned END`)
+      .run(id, now, state.failures ? null : Date.parse(state.checked), state.failures, JSON.stringify(state.entries),
+        state.head || null, state.scanned || 0, reviewSince);
+  });
 }
 
 async function refresh(source, state) {
   try {
-    state.entries = await latestEntries(source);
+    if (source.procurement) {
+      const { procurementPage } = require('./bloomtaxon-procurement');
+      const { head, entries, scanned } = await procurementPage(source.id, state);
+      Object.assign(state, { head, entries, scanned });
+    } else {
+      state.entries = await latestEntries(source);
+      state.scanned = state.entries.length;
+    }
     state.checked = new Date().toISOString();
     state.failures = 0;
     state.next = Date.now() + 180 * MINUTE;
-    console.info('[BloomTaxon] Directory refreshed', source.id, state.entries.length, state.entries[0].day);
+    console.info('[BloomTaxon] Directory refreshed', source.id, state.entries.length, state.entries[0]?.day || 'none',
+      'scanned', state.scanned);
   } catch (error) {
     state.failures++;
     state.next = Date.now() + Math.min(180, 5 * 2 ** Math.min(state.failures - 1, 6)) * MINUTE;
@@ -111,10 +157,15 @@ async function refresh(source, state) {
       (/^http_\d{3}$/.test(error.message) ? error.message : error.name), new Date(state.next).toISOString());
   } finally {
     state.busy = false;
+    try { persist(source.id, state); }
+    catch (error) {
+      state.next = Date.now() + 5 * MINUTE;
+      console.warn('[BloomTaxon] Directory persistence failed', source.id, error.code || error.name);
+    }
   }
 }
 
-function directorySnapshot(sources) {
+function directorySnapshot(sources = sourceRecovery.sources) {
   return sources.map(source => {
     const state = cache.get(source.id) || { entries: [], checked: null, next: 0, failures: 0 };
     cache.set(source.id, state);
@@ -123,8 +174,29 @@ function directorySnapshot(sources) {
       void refresh(source, state);
     }
     return { id: source.id, status: state.failures ? 'degraded' : state.checked ? 'ok' : 'pending',
-      last_success_at: state.checked, entries: state.entries };
+      last_success_at: state.checked, scanned: state.scanned, entries: state.entries.slice(0, 20),
+      truncated: state.entries.length > 20 };
   });
 }
 
-module.exports = { directorySnapshot };
+// The producer may be offline. Keep collecting directory evidence independently
+// of deliveries without starting the local research or publishing pipeline.
+function start(db) {
+  if (timer) return;
+  writer = db;
+  for (const row of db.prepare('SELECT * FROM bloomtaxon_directory_checks').all()) {
+    cache.set(row.source_id, { entries: JSON.parse(row.entries), head: row.head_url, scanned: row.scanned,
+      checked: row.success_at ? new Date(row.success_at).toISOString() : null, failures: row.failures, next: 0 });
+  }
+  timer = setInterval(directorySnapshot, MINUTE);
+  timer.unref();
+  directorySnapshot();
+}
+
+function stop() {
+  clearInterval(timer);
+  timer = undefined;
+  writer = undefined;
+}
+
+module.exports = { directorySnapshot, start, stop };
