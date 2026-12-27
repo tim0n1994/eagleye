@@ -305,7 +305,6 @@ async function handleBloomTaxon(req, res, parsed, options = {}) {
     result.research_mode = topics.mode(env);
     if (result.research_mode === 'external' && observation.run) {
       result.directory_evidence = directorySnapshot(producer.sourceRecovery.sources);
-      if (!observation.run.source_checks?.length) result.source_recovery = producer.sourceRecovery;
       // Replays must acknowledge the original accepted data, not a changed payload.
       const saved = conn.prepare('SELECT report FROM bloomtaxon_cloud_runs WHERE run_id=?').get(observation.run.run_id);
       if (saved) {
@@ -316,9 +315,26 @@ async function handleBloomTaxon(req, res, parsed, options = {}) {
           result.receipt_guide = producer.receiptGuide;
           result.producer_notice ||= producer.reviewNotice;
         }
+        try {
+          const pending = producer.pendingChecks(conn);
+          if (pending.length || !run.source_checks?.length) {
+            result.source_recovery = { ...producer.sourceRecovery, pending };
+          }
+          if (pending.length) {
+            result.producer_notice ||= {
+              to: 'Sage', version: producer.sourceRecovery.version, contract: producer.reviewNotice.contract,
+              message: '请按 source_recovery 在下次到期时复查 ' + pending.join('、')
+                + '。实际核查后回传 run.source_checks，失败请附 failure_reason。不要将本地目录缓存直接当作云端成功回执。',
+            };
+          }
+        } catch {
+          console.warn('[BloomTaxon] Directory retry history unavailable');
+          result.source_recovery = producer.sourceRecovery;
+        }
         res.once('finish', () => console.info('[BloomTaxon] Run receipt', result.status,
           'reason', run.zero_reason || (run.new_events ? 'new_events' : 'unreported'),
-          'notice', result.producer_notice === producer.reviewNotice ? 'review-v2' : 'none'));
+          'notice', result.producer_notice?.version || 'none',
+          'pending', result.source_recovery?.pending?.join(',') || 'none'));
       }
     }
     result.handover_acknowledged = cloud.acknowledged(conn);

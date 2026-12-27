@@ -3,12 +3,9 @@
 const https = require('node:https');
 const tls = require('node:tls');
 const { X509Certificate } = require('node:crypto');
-const schools = require('./bloomtaxon-school-sources');
+const { htmlDirectories } = require('./bloomtaxon-producer');
 const { indexEntries } = require('./bloomtaxon-research-sources');
 
-const SCHOOL_IDS = new Map([['www.rdfz.cn', 'rdfz-notices'], ['www.gse.pku.edu.cn', 'pku-education']]);
-const schoolDirectories = schools.filter(source => SCHOOL_IDS.has(new URL(source.url).hostname))
-  .map(source => ({ ...source, id: SCHOOL_IDS.get(new URL(source.url).hostname) }));
 const MINUTE = 60000;
 const MAX_BYTES = 512 * 1024;
 const cache = new Map();
@@ -31,7 +28,7 @@ const PKU_CHAIN = {
   'root-ye-by-x2': '0F:C0:90:1C:CA:2B:AE:9E:9F:DB:B0:2D:50:D0:2F:10:94:F7:B3:66:72:08:69:91:B9:E8:97:62:6D:C4:85:F0',
 };
 let intermediates;
-async function schoolEntries(source) {
+async function htmlEntries(source) {
   const signal = AbortSignal.timeout(10000);
   const get = options => new Promise((resolve, reject) => {
     https.get(source.url, { agent:false, signal, ...options }, resolve).once('error', reject);
@@ -65,7 +62,8 @@ async function schoolEntries(source) {
 }
 
 async function latestEntries(source) {
-  if (schoolDirectories.includes(source)) return schoolEntries(source);
+  const html = htmlDirectories.find(entry => entry.id === source.id);
+  if (html) return htmlEntries(html);
   const url = new URL(source.endpoint);
   const notices = source.id === 'csia-notices';
   const params = new URLSearchParams(source.parameters).toString();
@@ -117,8 +115,7 @@ async function refresh(source, state) {
 }
 
 function directorySnapshot(sources) {
-  const directories = [...sources.filter(source => !schoolDirectories.some(school => school.id === source.id)), ...schoolDirectories];
-  return directories.map(source => {
+  return sources.map(source => {
     const state = cache.get(source.id) || { entries: [], checked: null, next: 0, failures: 0 };
     cache.set(source.id, state);
     if (!state.busy && state.next <= Date.now()) {
