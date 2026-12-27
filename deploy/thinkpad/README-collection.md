@@ -63,3 +63,35 @@ blog mirror, 1X Discover, Agility press releases, Apptronik press releases,
 Fourier's public newsroom API, and Engineered Arts' official WordPress RSS.
 Listing entries without a publication date retain an unknown date. Fourier
 may legitimately return an empty news list; HTTP/schema failures remain visible.
+
+## Publisher indexes and directory coverage
+
+Nature Neuroscience uses the Crossref journal index for both electronic and
+issue dates. A Crossref failure selects Europe PMC for recent electronic
+publications. The Robot Report uses the publisher-specific Bing News index
+and reconciles original URLs against the rolling Feedly archive. A ranked
+index has no completeness guarantee. Reject a substitute that trails the
+most recent known publication or exceeds the freshness window. Successful
+jobs retain primary and fallback receipts, including the newest article day.
+
+In external research mode, Eagleye checks first-party directories at startup
+and every three hours. Failures back off from five minutes. Public evidence
+uses a separate table from authenticated Sage receipts. Beijing school
+procurement and award pages retain independent cursors and overlap. The
+first pass scans five calendar days. Rechecks retain seven days of candidates.
+Directory matches need a review of the original notice before publication.
+
+The monitor retains the number of failed cloud checks, pending rechecks and
+the 72-hour absence of new events. A fresh complete AISE or IMAST homepage
+read can cover a failed period when the newest listing predates the failure
+day and the page has no subsequent changes. Cloud confirmation stays pending.
+The warning returns on loss of coverage or after 24 hours without confirmation.
+Changes to school and procurement directories also require a source-specific
+receipt within 24 hours. Empty, stale or failed reads cannot prove recovery.
+
+When no breaking event has arrived for 72 hours, the monitor also checks
+the three latest runs within four hours, actual PDF-linked findings from
+the past 72 hours and directory coverage. Local review cards do not count
+as cloud deliveries. A stale producer, missing evidence or overdue recheck
+remains actionable. The private BloomTaxon page shows the two sets of checks
+separately.

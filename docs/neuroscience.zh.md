@@ -5,14 +5,14 @@
 ## 独立来源
 
 - arXiv q-bio.NC：神经与认知预印本，复用 arXiv Atom API，每轮最多 40 条。
-- Nature Neuroscience：https://www.nature.com/neuro.rss
+- Nature Neuroscience 使用出版商向 Crossref 登记的期刊元数据。每轮合并近 30 天的线上首发和卷期收录，按 DOI 去重，保留原文链接、线上发布日期及纸刊年月。Crossref 暂不可用时，通过 Europe PMC 的电子出版日期与首次出版日期检索近期论文，并记录降级。 [Crossref 期刊目录](https://api.crossref.org/journals/1097-6256/works)
 - eLife 神经科学：https://elifesciences.org/rss/subject/neuroscience.xml
 - MNE-Python：https://github.com/mne-tools/mne-python/releases.atom
 - PyNWB：https://github.com/NeurodataWithoutBorders/pynwb/releases.atom
 - BrainFlow：https://github.com/brainflow-dev/brainflow/releases.atom
 - Neurostars：https://neurostars.org/latest.rss
 
-项目选择参考 GitHub awesome-neuroscience 社区目录及官方项目；研究、社区来源通过实际 XML 订阅确认。RSS/Atom 每个来源沿用已有条件请求、时间窗、错误记录和去重，每轮最多 30 条。不抓取每次提交，不改变个人 X 关注配置。
+项目选择参考 GitHub awesome-neuroscience 社区目录及官方项目。RSS 和 Atom 来源沿用条件请求、错误记录和按原文链接去重，收录订阅返回的条目。
 
 搜索确认的 Allen Institute X 账号 https://x.com/AllenInstitute 仅作为“延伸关注”链接，未声称已自动抓取。此次自动采集全部通过独立公共来源。社区目录为发现工具提供线索，不将目录本身当作研究结论。
 

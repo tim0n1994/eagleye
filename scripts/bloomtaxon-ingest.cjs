@@ -42,6 +42,6 @@ async function main() {
   const { status, key, producer_notice, research_mode, handover_acknowledged,
     receipt_guide, source_recovery, directory_evidence, run_receipt } = receipt;
   process.stdout.write(JSON.stringify({ status, key, producer_notice, research_mode, handover_acknowledged,
-    receipt_guide, source_recovery, directory_evidence, run_receipt }) + '\n');
+    run_receipt, receipt_guide, source_recovery, directory_evidence }) + '\n');
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

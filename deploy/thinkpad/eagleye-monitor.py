@@ -198,7 +198,7 @@ def database_metrics(db, valid):
         WHERE s.is_active=1 AND s.last_error_class IS NOT NULL""")]
     metrics["collection_active"] = count("SELECT count(*) FROM sources WHERE is_active=1")
     # A successful retry on the primary clears the warning. Skipped rounds do not.
-    metrics["collection_fallbacks"] = [dict(r) for r in db.execute("""
+    deliveries = [dict(r) for r in db.execute("""
         WITH recent AS (
           SELECT CASE WHEN job_type='fetch-source' THEN json_array(json(result))
                       ELSE json_extract(result,'$.fetch') END AS rounds,
@@ -207,18 +207,23 @@ def database_metrics(db, valid):
             AND status IN ('completed','failed') AND json_valid(result)
             AND completed_at >= datetime('now','-3 days') ORDER BY completed_at DESC, rowid DESC LIMIT 512
         ), attempts AS (
-          SELECT json_extract(f.value,'$.source') slug, json_extract(f.value,'$.fallbacks') fallbacks,
+          SELECT json_extract(f.value,'$.source') slug, f.value AS receipt,
                  row_number() OVER (PARTITION BY json_extract(f.value,'$.source')
                                     ORDER BY r.completed_at DESC, r.job_row DESC) attempt
           FROM recent r, json_each(r.rounds) f
           WHERE json_extract(f.value,'$.skipped_by') IS NULL
         )
-        SELECT a.slug,json_extract(b.value,'$.via') via,json_extract(b.value,'$.latest_published_at') latest,
+        SELECT a.slug, k.value AS role, json_extract(b.value,'$.via') via,
+               json_extract(b.value,'$.items') AS items,json_extract(b.value,'$.latest_published_at') latest,
                json_extract(b.value,'$.primary_status') primary_status,
+               json_extract(b.value,'$.primary_error') primary_error,
                json_extract(b.value,'$.next_retry_at') next_retry_at
-          FROM attempts a JOIN sources s USING(slug),json_each(a.fallbacks) b
-          WHERE a.attempt=1 AND s.is_active=1 AND json_extract(b.value,'$.via') IN ('crossref','feedly')
+          FROM attempts a JOIN sources s USING(slug),json_each('["primaries","fallbacks"]') k,
+               json_each(a.receipt,'$.' || k.value) b
+          WHERE a.attempt=1 AND s.is_active=1 AND json_type(b.value,'$.via')='text'
     """)]
+    for role in ("primaries", "fallbacks"):
+        metrics["collection_" + role] = [row for row in deliveries if row["role"] == role]
     metrics["collection_overdue"] = [r[0] for r in db.execute(
         "SELECT s.slug FROM sources s LEFT JOIN source_collection_state c ON c.slug=s.slug "
         "WHERE s.is_active=1 AND s.slug!='x-following' AND "
@@ -234,7 +239,26 @@ def database_metrics(db, valid):
     return metrics
 
 
+def directory_coverage(db, now):
+    # A local read is evidence for the specific public page only. It can never
+    # prove that the cloud checked it or that a new listing was reviewed.
+    local = {}
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bloomtaxon_directory_checks'").fetchone():
+        return local
+    for row in db.execute("""
+            SELECT source_id,success_at,changed_at,scanned,entries FROM bloomtaxon_directory_checks
+            WHERE failures=0 AND success_at BETWEEN ? AND ?""", (now - 4 * 3600000, now)):
+        entries = json.loads(row["entries"])
+        if row["scanned"] > 0:
+            local[row["source_id"]] = {"success_at": row["success_at"], "changed_at": row["changed_at"],
+                                       "listed": len(entries), "scanned": row["scanned"],
+                                       "latest": max((entry["day"] for entry in entries), default=None)}
+    return local
+
+
 def cloud_metrics(db):
+    now = int(time.time() * 1000)
+    local = directory_coverage(db, now)
     row = db.execute("""
         SELECT count(*) AS cloud_runs_24h,
                count(*) FILTER (WHERE json_extract(report,'$.new_events')=0
@@ -259,20 +283,41 @@ def cloud_metrics(db):
           AND json_extract(report,'$.new_events')=0
     """).fetchone()))
     result["cloud_digest_findings_72h"] = db.execute("""
-        SELECT count(*) FROM bloomtaxon_cloud_findings
+        SELECT count(*) FROM bloomtaxon_cloud_findings f JOIN bloomtaxon_digest_pdf p ON p.event_key=f.delivery_key
         WHERE delivery_key LIKE 'digest:%' AND observed_at >= (strftime('%s','now')-259200)*1000
     """).fetchone()[0]
+    # An authenticated digest with cited findings and recent reasoned checks
+    # constitute delivery even when nothing merits a breaking alert.
+    latest = [json.loads(r[0]) for r in db.execute("""
+        SELECT report FROM bloomtaxon_cloud_runs WHERE finished_at>=? ORDER BY finished_at DESC LIMIT 3
+    """, (now - 4 * 3600000,))]
+    result["cloud_recent_explained"] = sum(
+        run["status"] == "ok" and run["sources_checked"] > 0 and run.get("zero_reason")
+        in ("unchanged", "duplicate", "out_of_scope", "digest_only") for run in latest)
     # A successful check of an unrelated directory cannot clear a specific failure.
     known = {"https://www.csia.org.cn/front/branch/10": "csia-notices",
              "https://aise.csia.org.cn/news": "aise-news",
              "https://aise.csia.org.cn/": "aise-home",
              "https://www.imast.org.cn/": "imast-home",
+             "https://www.bjsc.net.cn/bjsc/bgxx/xwzx/index.html": "bjsc-news",
+             "https://ggzyfw.beijing.gov.cn/jyxxcggg/": "bj-procurement",
+             "https://ggzyfw.beijing.gov.cn/jyxxzbjggg/": "bj-awards",
              "https://www.rdfz.cn/xwzx/tzgg.htm": "rdfz-notices",
              "https://www.gse.pku.edu.cn/syxw/kyxx/index.htm": "pku-education"}
     # A rolling count is historical. Only a strictly newer check of the
     # same publisher can resolve a failure. Preserve unlabelled incidents.
-    states, recovered, causes = {}, {}, {}
-    unresolved = 0
+    states, recovered, causes, pending = {}, {}, {}, {}
+    unresolved = uncovered = 0
+
+    def independent_read(key, failed_at):
+        # Only these two homepages have bounded, complete listing checks.
+        # Never close a gap on a partial archive or a same-day publication.
+        page = local.get(key)
+        if key not in ("aise-home", "imast-home") or not page or not page["latest"] or page["success_at"] <= failed_at:
+            return False
+        day = dt.datetime.fromtimestamp(failed_at / 1000, UTC).astimezone(dt.timezone(dt.timedelta(hours=8))).date()
+        return page["latest"] < day.isoformat() and (page["changed_at"] or 0) < failed_at
+
     for row in db.execute("""
             SELECT report,finished_at,received_at >= (strftime('%s','now')-86400)*1000 AS recent
             FROM bloomtaxon_cloud_runs ORDER BY finished_at DESC, received_at DESC LIMIT 512"""):
@@ -280,12 +325,15 @@ def cloud_metrics(db):
         checks = report.get("source_checks", [])
         failures = {known.get(label, label) for label in report.get("failed_sources", [])}
         failures.update(check["id"] for check in checks if check["status"] == "failed")
-        if row["recent"] and report["status"] != "ok" and (
-                not failures or any(recovered.get(key, 0) <= row["finished_at"] for key in failures)):
+        gaps = [key for key in failures if recovered.get(key, 0) <= row["finished_at"]]
+        if row["recent"] and report["status"] != "ok" and (not failures or gaps):
             unresolved += 1
+            if not failures or any(not independent_read(key, row["finished_at"]) for key in gaps):
+                uncovered += 1
         for key in failures:
             if key in known.values():
                 if recovered.get(key, 0) <= row["finished_at"]:
+                    pending[key] = row["finished_at"]  # oldest unresolved check
                     states[key] = "failed"
                     causes.setdefault(key, next((check.get("failure_reason", "unknown") for check in checks
                                                 if check["id"] == key and check["status"] == "failed"), "unknown"))
@@ -295,6 +343,17 @@ def cloud_metrics(db):
                 states.setdefault(key, "ok")
                 recovered.setdefault(key, row["finished_at"])
     result["cloud_unresolved_24h"] = unresolved
+    result["cloud_uncovered_24h"] = uncovered
+    result["cloud_pending_rechecks"] = len(pending)
+    result["directory_checks"] = local
+    result["directory_checks_stale"] = len(set(known.values()) - local.keys())
+    result["directory_reviews_overdue"] = db.execute("""
+        SELECT count(*) FROM bloomtaxon_directory_checks WHERE review_since<=?
+    """, (now - 24 * 3600000,)).fetchone()[0] if local else 0
+    result["cloud_independent_coverage"] = sorted(key for key, failed_at in pending.items()
+                                                  if independent_read(key, failed_at))
+    result["cloud_overdue_rechecks"] = sorted(key for key, failed_at in pending.items()
+                                              if now - failed_at >= 24 * 3600000)
     result["cloud_sources"] = states
     result["cloud_failure_reasons"] = causes
     return result
@@ -312,13 +371,28 @@ def source_warnings(metrics, now):
     if "cloud_runs_24h" in metrics:
         if not metrics["cloud_runs_24h"]:
             warnings.append("cloud_no_reports_24h")
-        elif metrics["cloud_unresolved_24h"]:
+        elif metrics["cloud_uncovered_24h"]:
             warnings.append("cloud_degraded_24h")
-        if metrics["cloud_last_event"] and now - epoch(metrics["cloud_last_event"]) >= 72 * 3600:
+        supplied = metrics["cloud_independent_coverage"]
+        missing = [name for name, status in metrics["cloud_sources"].items() if status == "failed"
+                   and (name not in supplied or name in metrics["cloud_overdue_rechecks"])]
+        if not metrics["cloud_last_run"] or now - epoch(metrics["cloud_last_run"]) >= 4 * 3600:
+            warnings.append("cloud_stale_4h")
+        if metrics["directory_checks_stale"]:
+            warnings.append("directory_check_stale")
+        if metrics["directory_reviews_overdue"]:
+            warnings.append("directory_review_overdue")
+        quiet = bool(metrics["cloud_last_event"] and now - epoch(metrics["cloud_last_event"]) >= 72 * 3600)
+        metrics["cloud_no_events_72h"] = quiet
+        metrics["cloud_research_active_72h"] = bool(not missing and not metrics["cloud_uncovered_24h"]
+                                                   and not metrics["directory_checks_stale"]
+                                                   and not metrics["directory_reviews_overdue"]
+                                                   and metrics["cloud_recent_explained"] == 3
+                                                   and metrics["cloud_digest_findings_72h"] > 0)
+        if quiet and not metrics["cloud_research_active_72h"]:
             warnings.append("cloud_no_events_72h")
-        for name, status in metrics["cloud_sources"].items():
-            if status == "failed":
-                warnings.append("cloud_source_failed:" + name)
+        for name in missing:
+            warnings.append("cloud_source_failed:" + name)
     return warnings
 
 

@@ -147,12 +147,17 @@ function wake() {
   if (timer) setImmediate(tick);
 }
 function start() {
+  if (mode() === 'external') {
+    require('./bloomtaxon-directory-cache').start(getDB());
+    return;
+  }
   if (timer || !localResearch()) return;
   timer = setInterval(tick, 60_000);
   timer.unref();
   wake();
 }
 function stop() {
+  if (mode() === 'external') require('./bloomtaxon-directory-cache').stop();
   clearInterval(timer);
   timer = undefined;
 }

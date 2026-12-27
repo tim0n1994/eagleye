@@ -14,6 +14,11 @@ const OPPORTUNITIES = {
 };
 const PRIORITY = { act: '优先推进', watch: '继续核查', benchmark: '值得对照' };
 const FRESHNESS = { standing: '现有机会或机制', development: '近期变化', past_example: '已有案例' };
+const DIRECTORY = { 'aise-home': 'AISE 首页', 'aise-news': 'AISE 新闻', 'imast-home': '内蒙古科协首页',
+  'csia-notices': '中国软件行业协会公告', 'pku-education': '北大教育学院', 'rdfz-notices': '人大附中公告',
+  'bjsc-news': '北京科学中心', 'bj-procurement': '北京市采购公告', 'bj-awards': '北京市成交公告' };
+const ZERO_REASON = { unchanged: '未发现变化', duplicate: '已有记录', out_of_scope: '不在跟踪范围内',
+  insufficient_evidence: '证据不足', digest_only: '仅收录于晨报', unavailable: '来源不可用', mixed: '多种原因' };
 
 function addLink(parent, label, href) {
   let url;
@@ -30,7 +35,8 @@ function renderInsight(parent, item) {
   card.className = 'bloom-insight';
   const labels = [OPPORTUNITIES[item.opportunity] || LANES[item.lane], !item.opportunity && item.role !== item.lane && LANES[item.role],
     PRIORITY[item.priority], FRESHNESS[item.freshness],
-    item.method === 'source_rule' ? '按公开规则研判' : ''].filter(Boolean);
+    item.method === 'source_rule' ? '按公开规则研判' : '',
+    item.origin === 'source_review' ? '原文补录' : item.origin === 'digest_review' ? '晨报补录' : ''].filter(Boolean);
   if (labels.length) el('p', labels.join(' · '), card).className = 'bloom-eyebrow';
   el('h3', item.title, card);
   const dates = item.deadlines?.length ? item.deadlines.map(entry => entry.display)
@@ -94,14 +100,28 @@ function renderResearch(pane) {
         const cloud = data.cloud || {};
         const received = time => Number.isFinite(time) ? dateTime.format(time) : '暂无记录';
         const run = cloud.run;
-        state.textContent = 'Sage 云端研究 · 本地巡查已关闭 · ' + (cloud.last_success_at
+        state.textContent = 'Sage 云端研究 · ' + (cloud.last_success_at
           ? '最近巡查 ' + received(cloud.last_success_at) + '（北京时间）' : '等待首次巡查回执');
         el('p', '最近快讯 ' + received(cloud.last_alert_at) + ' · 最近正式晨报 ' + received(cloud.last_digest_at), result);
         if (run) {
           const status = {ok:'已完成', partial:'部分完成', failed:'失败'}[run.status];
           el('p', '云端巡查 ' + received(run.finished_at) + ' · ' + status
-            + ' · 核查 ' + run.sources_checked + ' 个来源 · 发现 ' + run.new_events + ' 条新事件', result);
+            + ' · 核查 ' + run.sources_checked + ' 个来源 · 发现 ' + run.new_events + ' 条新事件'
+            + (run.new_events === 0 ? ' · ' + (ZERO_REASON[run.zero_reason] || '未回报原因') : ''), result);
           if (run.failed_sources?.length) el('p', '暂不可用的来源 · ' + run.failed_sources.join('、'), result);
+        }
+        if (cloud.local_directories?.length) {
+          const details = el('details', '', result);
+          const pending = new Set(cloud.pending_rechecks || []);
+          el('summary', '官方目录核对 · ' + cloud.local_directories.length + ' 个来源'
+            + (pending.size ? ' · ' + pending.size + ' 个待 Sage 复查' : ''), details);
+          for (const page of cloud.local_directories) {
+            const check = cloud.receipts?.source_checks?.find(row => row.id === page.id);
+            const sage = pending.has(page.id) || page.review_since ? '待 Sage 复查'
+              : check?.status === 'ok' && check.listed > 0 ? 'Sage 已核查 ' + received(check.finished_at) : '暂无近期云端明细';
+            const local = page.failures ? '本地读取失败' : '本地读取 ' + page.scanned + ' 条 · ' + received(page.success_at);
+            el('p', (DIRECTORY[page.id] || page.id) + ' · ' + local + ' · ' + sage, details);
+          }
         }
         if (cloud.stale) el('p', '云端交付延迟，请查看最近交付时间。', result);
         if (cloud.digest_due) el('p', '本期正式晨报待送达。', result);

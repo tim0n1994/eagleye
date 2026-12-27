@@ -12,6 +12,8 @@ const COUNTERS = ['items_total', 'items_24h', 'valid_items_24h', 'summaries_tota
   'active_jobs', 'jobs_stuck_6h', 'pipeline_failed_stages', 'cloud_runs_24h', 'cloud_degraded_24h',
   'cloud_unresolved_24h', 'cloud_unexplained_24h', 'cloud_zero_72h', 'cloud_unchanged_72h',
   'cloud_unexplained_72h', 'cloud_digest_findings_72h',
+  'cloud_uncovered_24h', 'cloud_pending_rechecks', 'cloud_recent_explained',
+  'directory_checks_stale', 'directory_reviews_overdue',
   'for_you_items', 'for_you_scored', 'for_you_pending', 'for_you_returned'];
 const WORKLOAD_COUNTS = ['eligible', 'missing_features', 'missing_embeddings', 'missing_topic_vectors',
   'missing_dynamic_assignments', 'missing_topics', 'pending', 'ready'];
@@ -59,7 +61,8 @@ function warningCode(value) {
   if (value.startsWith('source_repeated:')) return 'source_repeated';
   if (value.startsWith('source_fallback:')) return 'source_fallback';
   if (value.startsWith('cloud_source_failed:')) return 'cloud_source_failed';
-  if (['cloud_no_reports_24h', 'cloud_degraded_24h', 'cloud_no_events_72h'].includes(value)) return value;
+  if (['cloud_no_reports_24h', 'cloud_degraded_24h', 'cloud_no_events_72h', 'cloud_stale_4h',
+    'directory_check_stale', 'directory_review_overdue'].includes(value)) return value;
   for (const [prefix, code] of WARNING_PREFIX_CODES) {
     if (value.startsWith(prefix)) return code;
   }
@@ -109,6 +112,12 @@ function readRuntimeMonitor({ file = process.env.EAGLEYE_MCP_MONITOR_PATH, now =
   for (const key of COUNTERS) {
     const value = state.metrics[key];
     if (Number.isSafeInteger(value) && value >= 0) metrics[key] = value;
+  }
+  for (const key of ['cloud_no_events_72h', 'cloud_research_active_72h']) {
+    if (typeof state.metrics[key] === 'boolean') metrics[key] = state.metrics[key];
+  }
+  for (const key of ['cloud_independent_coverage', 'cloud_overdue_rechecks']) {
+    if (Array.isArray(state.metrics[key])) metrics[key] = state.metrics[key].length;
   }
   if (Object.hasOwn(state.metrics, 'kg_workload')) {
     const workload = state.metrics.kg_workload;
