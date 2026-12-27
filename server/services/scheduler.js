@@ -8,6 +8,7 @@ const TICK_MS = 60 * 1000;
 const DEFAULTS = { enabled: false, time: '04:00', task: 'pipeline' };
 const ENQUEUE_RETRY_MS = 5 * 60 * 1000;
 const MAX_ENQUEUE_ATTEMPTS = 3;
+const DIGEST_RETRY_MS = [5 * 60000, 30 * 60000];
 const WEEK_MS = 7 * 86400000;
 const GRAPH_RETRY_MS = [3600000, 6 * 3600000];
 const TASK_REQUIRED_SWITCHES = {
@@ -91,6 +92,26 @@ function finalJobInChain(initialId, getJob, findCompensationJob) {
   return { job, chain };
 }
 
+// A successful enqueue can still leave yesterday without a digest. Retry
+// only that scheduled job, and respect manual rebuilds and cancellations.
+function digestRetryAt(cfg, job, now) {
+  if (!cfg.enabled || cfg.task !== 'digest' || job?.job_type !== 'build-digest' || job.status !== 'failed'
+      || !attemptIsToday(cfg, now) || cfg.lastRun?.slice(0, 10) !== nowLocalStamp(now).slice(0, 10)) return null;
+  const delay = DIGEST_RETRY_MS[cfg.attempt_count - 1];
+  if (!delay || !job.completed_at) return null;
+  const db = require('../db/connection').getDB();
+  const day = previousDigestDate(now);
+  const retry = db.prepare(`
+    SELECT unixepoch(j.completed_at) * 1000 AS finished
+    FROM background_jobs j
+    WHERE j.id=? AND json_extract(j.params,'$.date')=?
+      AND NOT EXISTS (SELECT 1 FROM daily_digests WHERE digest_date=?)
+      AND NOT EXISTS (SELECT 1 FROM background_jobs b WHERE b.job_type='build-digest'
+        AND b.rowid>j.rowid AND json_extract(b.params,'$.date')=?)
+  `).get(job.id, day, day, day);
+  return retry?.finished ? new Date(retry.finished + delay).toISOString() : null;
+}
+
 function getConfig() {
   const c = normalizeConfig(getValue(CONFIG_KEY) || {});
   if (!_firing && c.last_outcome === 'enqueueing') {
@@ -98,6 +119,7 @@ function getConfig() {
     c.last_error = 'Scheduler enqueue was interrupted. Inspect recent jobs before manually retrying.';
   }
   let lastJobStatus = null;
+  let digestRetry = null;
   let effectiveJobId = null;
   let lastJobChain = [];
   if (c.last_job_id) {
@@ -107,6 +129,7 @@ function getConfig() {
     lastJobChain = resolved.chain;
     effectiveJobId = job?.id || null;
     lastJobStatus = job?.status || null;
+    digestRetry = digestRetryAt(c, job, new Date());
     // 对账并写回：只有与底层 job 终态不一致时才持久化，避免仅展示层字段分裂。
     const terminalOutcome = JOB_STATUS_OUTCOMES[job?.status];
     if (terminalOutcome && c.last_outcome !== terminalOutcome) {
@@ -124,7 +147,7 @@ function getConfig() {
   return { ...c, last_job_status: lastJobStatus, effective_job_id: effectiveJobId,
     last_job_chain: lastJobChain,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    next_due: nextDue(c, new Date()) };
+    digest_retry_at: digestRetry, next_due: digestRetry || nextDue(c, new Date()) };
 }
 
 function saveConfig(patch) {
@@ -142,7 +165,10 @@ function expectedIntervalHours(config = getConfig()) {
 }
 
 function shouldFire(cfg, now = new Date()) {
-  if (!cfg.enabled || cfg.lastRun?.slice(0, 10) === nowLocalStamp(now).slice(0, 10)) return false;
+  if (!cfg.enabled) return false;
+  if (cfg.lastRun?.slice(0, 10) === nowLocalStamp(now).slice(0, 10)) {
+    return cfg.task === 'digest' && !!cfg.digest_retry_at && now.getTime() >= Date.parse(cfg.digest_retry_at);
+  }
   if (now < scheduledTime(cfg, now)) return false;
   if (attemptIsToday(cfg, now)) {
     if (['enqueueing', 'enqueue_unknown'].includes(cfg.last_outcome)) return false;
@@ -154,6 +180,7 @@ function shouldFire(cfg, now = new Date()) {
 
 async function fire(cfg, params, now) {
   const attempt = {
+    ...(cfg.digest_retry_at ? { lastRun: null } : {}),
     last_attempt: now.toISOString(),
     attempt_count: attemptIsToday(cfg, now) ? cfg.attempt_count + 1 : 1,
     last_error: null,
@@ -308,6 +335,7 @@ async function tick() {
     const params = {};
     if (cfg.task === 'digest') {
       const db = require('../db/connection').getDB();
+      if (db.prepare("SELECT 1 FROM background_jobs WHERE job_type='build-digest' AND status IN ('queued','running') LIMIT 1").get()) return;
       // The scheduled run belongs to today, but only yesterday's local
       // calendar day has finished collecting. Persist that date for retries.
       params.date = previousDigestDate(now);
