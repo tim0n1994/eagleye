@@ -243,18 +243,35 @@ def cloud_metrics(db):
         FROM bloomtaxon_cloud_runs WHERE received_at >= (strftime('%s','now')-86400)*1000
     """).fetchone()
     result = dict(row)
-    result["cloud_last_event"] = db.execute("""
-        SELECT datetime(received_at/1000,'unixepoch') FROM bloomtaxon_cloud_runs
-        WHERE json_extract(report,'$.new_events')>0 ORDER BY received_at DESC LIMIT 1
+    # Queued receipts can arrive together after downtime. Measure the quiet
+    # period by observation time and keep digest findings separate from events.
+    result.update(dict(db.execute("""
+        SELECT datetime(max(finished_at)/1000,'unixepoch') AS cloud_last_run,
+               datetime(max(finished_at) FILTER (WHERE json_extract(report,'$.new_events')>0)/1000,
+                        'unixepoch') AS cloud_last_event
+        FROM bloomtaxon_cloud_runs
+    """).fetchone()))
+    result.update(dict(db.execute("""
+        SELECT count(*) AS cloud_zero_72h,
+               count(*) FILTER (WHERE json_extract(report,'$.zero_reason')='unchanged') AS cloud_unchanged_72h,
+               count(*) FILTER (WHERE json_extract(report,'$.zero_reason') IS NULL) AS cloud_unexplained_72h
+        FROM bloomtaxon_cloud_runs WHERE finished_at >= (strftime('%s','now')-259200)*1000
+          AND json_extract(report,'$.new_events')=0
+    """).fetchone()))
+    result["cloud_digest_findings_72h"] = db.execute("""
+        SELECT count(*) FROM bloomtaxon_cloud_findings
+        WHERE delivery_key LIKE 'digest:%' AND observed_at >= (strftime('%s','now')-259200)*1000
     """).fetchone()[0]
     # A successful check of an unrelated directory cannot clear a specific failure.
     known = {"https://www.csia.org.cn/front/branch/10": "csia-notices",
              "https://aise.csia.org.cn/news": "aise-news",
+             "https://aise.csia.org.cn/": "aise-home",
+             "https://www.imast.org.cn/": "imast-home",
              "https://www.rdfz.cn/xwzx/tzgg.htm": "rdfz-notices",
              "https://www.gse.pku.edu.cn/syxw/kyxx/index.htm": "pku-education"}
     # A rolling count is historical. Only a strictly newer check of the
     # same publisher can resolve a failure. Preserve unlabelled incidents.
-    states, recovered = {}, {}
+    states, recovered, causes = {}, {}, {}
     unresolved = 0
     for row in db.execute("""
             SELECT report,finished_at,received_at >= (strftime('%s','now')-86400)*1000 AS recent
@@ -268,7 +285,10 @@ def cloud_metrics(db):
             unresolved += 1
         for key in failures:
             if key in known.values():
-                states.setdefault(key, "failed")
+                if recovered.get(key, 0) <= row["finished_at"]:
+                    states[key] = "failed"
+                    causes.setdefault(key, next((check.get("failure_reason", "unknown") for check in checks
+                                                if check["id"] == key and check["status"] == "failed"), "unknown"))
         for check in checks:
             key = check["id"]
             if key in known.values() and key not in failures and check["status"] == "ok" and check["listed"] > 0:
@@ -276,6 +296,7 @@ def cloud_metrics(db):
                 recovered.setdefault(key, row["finished_at"])
     result["cloud_unresolved_24h"] = unresolved
     result["cloud_sources"] = states
+    result["cloud_failure_reasons"] = causes
     return result
 
 

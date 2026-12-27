@@ -10,7 +10,8 @@ const MAX_AGE_SECONDS = 90 * 60;
 const COUNTERS = ['items_total', 'items_24h', 'valid_items_24h', 'summaries_total',
   'enrich_pending', 'enrich_exhausted_24h', 'outbox_pending', 'kg_pending',
   'active_jobs', 'jobs_stuck_6h', 'pipeline_failed_stages', 'cloud_runs_24h', 'cloud_degraded_24h',
-  'cloud_unresolved_24h', 'cloud_unexplained_24h',
+  'cloud_unresolved_24h', 'cloud_unexplained_24h', 'cloud_zero_72h', 'cloud_unchanged_72h',
+  'cloud_unexplained_72h', 'cloud_digest_findings_72h',
   'for_you_items', 'for_you_scored', 'for_you_pending', 'for_you_returned'];
 const WORKLOAD_COUNTS = ['eligible', 'missing_features', 'missing_embeddings', 'missing_topic_vectors',
   'missing_dynamic_assignments', 'missing_topics', 'pending', 'ready'];
@@ -128,7 +129,7 @@ function readRuntimeMonitor({ file = process.env.EAGLEYE_MCP_MONITOR_PATH, now =
   const free = state.metrics.free_gib;
   if (Number.isFinite(free) && free >= 0) metrics.free_gib = Math.round(free * 100) / 100;
   for (const key of ['pipeline_completed_at', 'pipeline_failed_at', 'latest_item', 'outbox_oldest',
-    'for_you_latest_score_at', 'for_you_last_backfill_at', 'cloud_last_event', 'kg_snapshot_at']) {
+    'for_you_latest_score_at', 'for_you_last_backfill_at', 'cloud_last_event', 'cloud_last_run', 'kg_snapshot_at']) {
     metrics[key] = timestamp(state.metrics[key]);
   }
   if (typeof state.metrics.pipeline_stages_complete === 'boolean') {

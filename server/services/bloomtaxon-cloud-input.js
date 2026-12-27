@@ -1,6 +1,7 @@
 'use strict';
 
-const { zeroReasons } = require('./bloomtaxon-producer');
+const { zeroReasons, sourceRecovery, failureReasons } = require('./bloomtaxon-producer');
+const directoryIds = sourceRecovery.sources.map(source => source.id);
 
 function invalid(field) {
   throw new TypeError('Invalid ' + field);
@@ -122,10 +123,13 @@ function normalizeRun(entry, now) {
   const failedSources = input.failed_sources === undefined ? []
     : list(input.failed_sources, 'failed_sources', 0, 64).map(label => text(label, 'failed_sources', 120));
   const checks = input.source_checks === undefined ? undefined :
-    list(input.source_checks, 'source_checks', 0, 4).map(entry => {
+    list(input.source_checks, 'source_checks', 0, directoryIds.length).map(entry => {
       const check = object(entry, 'source_check');
-      return { id: choice(check.id, 'source_check.id', ['csia-notices', 'aise-news', 'rdfz-notices', 'pku-education']),
+      if (check.failure_reason !== undefined && check.status !== 'failed') invalid('source_check.failure_reason');
+      return { id: choice(check.id, 'source_check.id', directoryIds),
         status: choice(check.status, 'source_check.status', ['ok', 'failed']),
+        failure_reason: check.failure_reason === undefined ? undefined
+          : choice(check.failure_reason, 'source_check.failure_reason', failureReasons),
         listed: count(check.listed, 'source_check.listed'),
         latest_date: check.latest_date === undefined ? undefined : calendarDay(check.latest_date, 'source_check.latest_date') };
     });
